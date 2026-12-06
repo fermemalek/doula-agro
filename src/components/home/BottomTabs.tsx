@@ -46,7 +46,6 @@ export function BottomTabs() {
   const INGE_TABS = [
     { to: "/", label: t("tabs.home", "Accueil"), icon: Home },
     { to: "/recommandations", label: t("tabs.recos", "Recos"), icon: Lightbulb },
-    { to: "/rendement", label: t("tabs.rendement", "Rendement"), icon: TrendingUp },
     { to: "/meteo", label: t("tabs.weather", "Météo"), icon: CloudSun },
     { to: "/profil", label: t("tabs.profile", "Profil"), icon: User },
   ] as const;

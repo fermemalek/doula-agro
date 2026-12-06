@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
+import { Navigate } from "react-router-dom";
+import { useDisplayRole } from "@/lib/display-role";
 import {
   TrendingUp,
   Printer,
@@ -192,6 +194,14 @@ function getFreshHarvestMetrics(r: FreshFruitHarvestRecord) {
 }
 
 export default function RendementPage() {
+  const role = useDisplayRole();
+  if (role === "ingenieur") {
+    return <Navigate to="/" replace />;
+  }
+  return <RendementContent />;
+}
+
+function RendementContent() {
   const { lang } = useTranslation();
   const isAr = lang === "ar";
   const parcels = useParcels();
