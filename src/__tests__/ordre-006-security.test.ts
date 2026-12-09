@@ -1,7 +1,8 @@
 import { describe, it, expect } from "vitest";
 import { evaluateOpenMeteoSprayStatus } from "@/pages/Meteo";
 import { sanitizeHourlyChillSeries } from "@/components/meteo/ChillHoursComparator";
-import { evaluatePhytoTemporalConflicts } from "@/lib/phyto/engine";
+import { evaluatePhytoTemporalConflicts, PhytosanitaryEngine } from "@/lib/phyto/engine";
+import { ACTIVE_INGREDIENTS_DATABASE, PEST_TARGETS_DATABASE } from "@/lib/phyto/database";
 import { checkPhytoPassagesDARCompliance } from "@/lib/safety-checks";
 import {
   validateFertigationDurations,
@@ -301,5 +302,85 @@ describe("ORDRE MAESTRO 006-B — Contre-revue Bilal (Cloisonnement brouillons, 
       lang: "fr",
     });
     expect(conflictsAfterCancel).toHaveLength(0);
+  });
+
+  it("P1 Bilal : formate exactement les unités L/kg/g/cc dans calculateTankMixDosage (0,2 L/hL × 500 L = 1 L)", () => {
+    const resL = PhytosanitaryEngine.calculateTankMixDosage({
+      tankVolumeL: 500,
+      dosePerHlNum: 0.2,
+      unit: "L",
+    });
+    expect(resL.totalAmount).toBeCloseTo(1, 5);
+    expect(resL.displayStr).toBe("1 L");
+
+    const resKg = PhytosanitaryEngine.calculateTankMixDosage({
+      tankVolumeL: 500,
+      dosePerHlNum: 0.5,
+      unit: "kg",
+    });
+    expect(resKg.displayStr).toBe("2.5 kg");
+
+    const resG = PhytosanitaryEngine.calculateTankMixDosage({
+      tankVolumeL: 500,
+      dosePerHlNum: 50,
+      unit: "g",
+    });
+    expect(resG.displayStr).toBe("250 g");
+  });
+
+  it("P1 Bilal : affiche la date de récolte locale exacte (25/06 et non 24/06 UTC) et bloque le DAR aux bornes 6/7/8 j même en floraison forcée", () => {
+    const nablaraParcel = {
+      id: "P5",
+      name: "Nablara (P5)",
+      type: "nectarine",
+      colorVar: "--parcel-nectarine",
+      status: "sain",
+      info: { surface: "1.5 ha" },
+    } as unknown as Parcel;
+
+    // 18/06/2027 -> récolte par défaut 25/06/2027 = 7 jours
+    const res6j = checkPhytoPassagesDARCompliance(
+      [{ date: "2027-06-19", label: "T1", products: [{ product: "Produit7j", dar: "7j" }] }],
+      [nablaraParcel]
+    );
+    expect(res6j.isCompliant).toBe(false);
+    expect(res6j.blockingErrors[0]).toContain("2027-06-25");
+    expect(res6j.blockingErrors[0]).not.toContain("2027-06-24");
+
+    const res7j = checkPhytoPassagesDARCompliance(
+      [{ date: "2027-06-18", label: "T1", products: [{ product: "Produit7j", dar: "7j" }] }],
+      [nablaraParcel]
+    );
+    expect(res7j.isCompliant).toBe(true);
+
+    const res8j = checkPhytoPassagesDARCompliance(
+      [{ date: "2027-06-17", label: "T1", products: [{ product: "Produit7j", dar: "7j" }] }],
+      [nablaraParcel]
+    );
+    expect(res8j.isCompliant).toBe(true);
+
+    // Dans le guide (PhytosanitaryEngine), un produit à DAR 14j ou 21j doit être BLOQUÉ à 7j même si stade 'floraison' forcé
+    const pest = PEST_TARGETS_DATABASE.find((p) => p.crops.includes("nectarine")) || PEST_TARGETS_DATABASE[0];
+    const evals = PhytosanitaryEngine.evaluateTreatmentOptions({
+      targetPest: pest,
+      parcelHistory: [],
+      allIngredients: ACTIVE_INGREDIENTS_DATABASE,
+      currentSeasonYear: 2027,
+      currentDate: new Date("2027-06-18T12:00:00"),
+      growthStage: "floraison",
+      crop: "nectarine",
+      conditions: {
+        isRainExpectedSoon: false,
+        hasVisibleSymptoms: false,
+        isRapidShootsGrowth: false,
+        daysBeforeHarvest: 7,
+        growthStage: "floraison",
+      },
+    });
+    const overDar = evals.filter((ev) => Number(ev.ingredient.phiDays ?? 0) > 7);
+    expect(overDar.length).toBeGreaterThan(0);
+    for (const ev of overDar) {
+      expect(ev.isAllowed).toBe(false);
+    }
   });
 });

@@ -194,6 +194,13 @@ export function getEstimatedHarvestDateISO(
   return `${targetYear}-${String(cfg.month).padStart(2, "0")}-${String(cfg.day).padStart(2, "0")}`;
 }
 
+function formatLocalDateISO(d: Date): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
 export function getEstimatedHarvestDate(parcelId: string, parcelType: string, yearOrDate: number | Date | string = new Date()): Date {
   const iso = getEstimatedHarvestDateISO(parcelId, parcelType, yearOrDate);
   return new Date(`${iso}T00:00:00`);
@@ -265,8 +272,8 @@ export function checkDARCompliance(
   const year = plannedDate.getFullYear();
 
   for (const parcel of targetParcels) {
-    const harvestDate = getEstimatedHarvestDate(parcel.id, parcel.type, year);
-    const daysBeforeHarvest = computeDaysBeforeHarvest(parcel.id, plannedDate, undefined, parcel.type);
+    const harvestDateIso = getEstimatedHarvestDateISO(parcel.id, parcel.type, plannedDate);
+    const daysBeforeHarvest = computeDaysBeforeHarvest(parcel.id, plannedDate, harvestDateIso, parcel.type);
     const isOlivier = resolveHarvestSpeciesKey(parcel.id, parcel.type) === "olivier";
 
     for (const prod of products) {
@@ -281,18 +288,19 @@ export function checkDARCompliance(
 
       const safeHarvestDate = new Date(plannedDate);
       safeHarvestDate.setDate(safeHarvestDate.getDate() + darDays);
+      const safeHarvestDateIso = formatLocalDateISO(safeHarvestDate);
 
       // Ne bloquer le DAR que pour les traitements AVANT récolte (un traitement post-récolte est autorisé)
       if (daysBeforeHarvest >= 0 && darDays > daysBeforeHarvest) {
         result.isCompliant = false;
         const msg = isOliveOilLipophile
-          ? `[DAR HUILE D'OLIVE BLOQUANT] Sur ${parcel.name} : "${pName}" (IRAC 3A lipophile) exige un DAR de 28 jours pour huile d'olive, or la récolte estimée (${harvestDate.toISOString().slice(0, 10)}) est dans ${daysBeforeHarvest} jour(s).`
-          : `[DAR BLOQUANT] Sur ${parcel.name} : le produit "${pName}" a un DAR de ${darDays} jours. Traitement prévu le ${plannedDateStr.slice(0, 10)}, récolte estimée le ${harvestDate.toISOString().slice(0, 10)} (${daysBeforeHarvest} j restants). Fin du délai DAR le ${safeHarvestDate.toISOString().slice(0, 10)}.`;
+          ? `[DAR HUILE D'OLIVE BLOQUANT] Sur ${parcel.name} : "${pName}" (IRAC 3A lipophile) exige un DAR de 28 jours pour huile d'olive, or la récolte estimée (${harvestDateIso}) est dans ${daysBeforeHarvest} jour(s).`
+          : `[DAR BLOQUANT] Sur ${parcel.name} : le produit "${pName}" a un DAR de ${darDays} jours. Traitement prévu le ${plannedDateStr.slice(0, 10)}, récolte estimée le ${harvestDateIso} (${daysBeforeHarvest} j restants). Fin du délai DAR le ${safeHarvestDateIso}.`;
         result.blockingErrors.push(msg);
       } else if (daysBeforeHarvest >= 0) {
         const daysRemaining = daysBeforeHarvest - darDays;
         if (daysRemaining <= 7) {
-          result.warnings.push(`[ATTENTION DAR] Sur ${parcel.name} : "${pName}" fin de DAR seulement ${daysRemaining} jour(s) avant la récolte (${harvestDate.toISOString().slice(0, 10)}).`);
+          result.warnings.push(`[ATTENTION DAR] Sur ${parcel.name} : "${pName}" fin de DAR seulement ${daysRemaining} jour(s) avant la récolte (${harvestDateIso}).`);
         }
       }
     }
@@ -329,8 +337,8 @@ export function checkPhytoPassagesDARCompliance(
     const year = plannedDate.getFullYear();
 
     for (const parcel of targetParcels) {
-      const harvestDate = getEstimatedHarvestDate(parcel.id, parcel.type, plannedDate);
-      const daysBeforeHarvest = computeDaysBeforeHarvest(parcel.id, plannedDate, undefined, parcel.type);
+      const harvestDateIso = getEstimatedHarvestDateISO(parcel.id, parcel.type, plannedDate);
+      const daysBeforeHarvest = computeDaysBeforeHarvest(parcel.id, plannedDate, harvestDateIso, parcel.type);
       const isOlivier = resolveHarvestSpeciesKey(parcel.id, parcel.type) === "olivier";
 
       for (const prod of passage.products || []) {
@@ -349,12 +357,12 @@ export function checkPhytoPassagesDARCompliance(
           result.isCompliant = false;
           const passageTag = passage.label ? ` (${passage.label} · ${pDateStr})` : ` (${pDateStr})`;
           const msg = isOliveOilLipophile
-            ? `[DAR HUILE D'OLIVE BLOQUANT]${passageTag} Sur ${parcel.name} : "${pName}" (IRAC 3A lipophile) exige un DAR de 28 j, récolte estimée (${harvestDate.toISOString().slice(0, 10)}) dans ${daysBeforeHarvest} j.`
-            : `[DAR BLOQUANT]${passageTag} Sur ${parcel.name} : "${pName}" (DAR ${darDays} j) dépasse les ${daysBeforeHarvest} j restants avant récolte (${harvestDate.toISOString().slice(0, 10)}).`;
+            ? `[DAR HUILE D'OLIVE BLOQUANT]${passageTag} Sur ${parcel.name} : "${pName}" (IRAC 3A lipophile) exige un DAR de 28 j, récolte estimée (${harvestDateIso}) dans ${daysBeforeHarvest} j.`
+            : `[DAR BLOQUANT]${passageTag} Sur ${parcel.name} : "${pName}" (DAR ${darDays} j) dépasse les ${daysBeforeHarvest} j restants avant récolte (${harvestDateIso}).`;
           result.blockingErrors.push(msg);
         } else if (daysBeforeHarvest >= 0 && daysBeforeHarvest - darDays <= 7) {
           result.warnings.push(
-            `[ATTENTION DAR] (${pDateStr}) Sur ${parcel.name} : "${pName}" fin de DAR à ${daysBeforeHarvest - darDays} j de la récolte (${harvestDate.toISOString().slice(0, 10)}).`
+            `[ATTENTION DAR] (${pDateStr}) Sur ${parcel.name} : "${pName}" fin de DAR à ${daysBeforeHarvest - darDays} j de la récolte (${harvestDateIso}).`
           );
         }
       }

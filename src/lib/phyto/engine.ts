@@ -730,15 +730,12 @@ export class PhytosanitaryEngine {
 
       let darBlocked = false;
       const daysToHarvest = conditions?.daysBeforeHarvest;
-      const effectiveStage = growthStage ?? conditions?.growthStage;
-      const anyFruitStage =
-        isMultiSpecies && speciesStages && speciesStages.length > 0
-          ? speciesStages.some((s) => isFruitBearingStage(s.stage))
-          : isFruitBearingStage(effectiveStage);
+      // Règle DAR alignée strictement avec le formulaire : active dès lors que la date de passage précède la récolte estimée,
+      // même si l'opérateur a forcé un stade phénologique non fruitier.
       if (
-        anyFruitStage &&
         daysToHarvest !== undefined &&
         Number.isFinite(daysToHarvest) &&
+        daysToHarvest >= 0 &&
         effectiveDar > daysToHarvest
       ) {
         isAllowed = false;
@@ -889,17 +886,31 @@ export class PhytosanitaryEngine {
     const totalRequiredInTank = dosePerHlNum * numHlInTank;
 
     let displayStr = '';
-    if (unit === 'g' || unit === 'kg') {
-      if (totalRequiredInTank >= 1000) {
-        displayStr = `${(totalRequiredInTank / 1000).toFixed(2)} kg`;
+    if (unit === 'kg') {
+      const totalGrams = totalRequiredInTank * 1000;
+      if (totalRequiredInTank >= 1) {
+        displayStr = `${Number(totalRequiredInTank.toFixed(2))} kg`;
       } else {
-        displayStr = `${totalRequiredInTank.toFixed(0)} g`;
+        displayStr = `${Math.round(totalGrams)} g`;
+      }
+    } else if (unit === 'g') {
+      if (totalRequiredInTank >= 1000) {
+        displayStr = `${Number((totalRequiredInTank / 1000).toFixed(2))} kg`;
+      } else {
+        displayStr = `${Math.round(totalRequiredInTank)} g`;
+      }
+    } else if (unit === 'L') {
+      const totalMl = totalRequiredInTank * 1000;
+      if (totalRequiredInTank >= 1) {
+        displayStr = `${Number(totalRequiredInTank.toFixed(2))} L`;
+      } else {
+        displayStr = `${Math.round(totalMl)} mL (cc)`;
       }
     } else {
       if (totalRequiredInTank >= 1000) {
-        displayStr = `${(totalRequiredInTank / 1000).toFixed(2)} L`;
+        displayStr = `${Number((totalRequiredInTank / 1000).toFixed(2))} L`;
       } else {
-        displayStr = `${totalRequiredInTank.toFixed(0)} cc (mL)`;
+        displayStr = `${Math.round(totalRequiredInTank)} mL (cc)`;
       }
     }
 

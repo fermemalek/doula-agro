@@ -74,10 +74,10 @@ const getPhytoProductDetails = (pName: string, products: any[]) => {
 };
 
 const CROP_GROUPS: { v: CropGroup; label: string }[] = [
-  { v: "oliviers", label: "OLIVIERS (Olivier P1 et P2 P3 P4)" },
-  { v: "pommiers", label: "POMMIERS (Pommier 1 2)" },
-  { v: "redix25", label: "REDIX 25" },
-  { v: "nablara", label: "NABLARA" },
+  { v: "oliviers", label: "OLIVIERS (P1, P2, P3, P4)" },
+  { v: "pommiers", label: "POMMIERS (P7, P8)" },
+  { v: "redix25", label: "REDIX 25 (P6)" },
+  { v: "nablara", label: "NABLARA (P5)" },
   { v: "casuarina", label: "CASUARINA" },
   { v: "p9", label: "P 9" },
   { v: "p10", label: "P 10" },
@@ -2274,6 +2274,10 @@ export function RecommendationForm({
                                     const isFrac = iracFrac.includes("FRAC");
                                     const isMultiSite = iracFrac.includes("M0") || iracFrac.includes("M") || iracFrac.includes("M01") || iracFrac.includes("M04") || iracFrac.includes("M09");
                                     const stock = getLiveStock(p.product);
+                                    const matchedProdStore = products.find((pr) => matchProductName(pr.name, p.product));
+                                    const isPowderOrGranule = /\b(wg|wp|sg|sp|df|wdg|poudre|granul|soufre|cuivre|bouillie)\b/i.test(p.product);
+                                    const stockUnit =
+                                      matchedProdStore?.unit === "kg" || isPowderOrGranule ? "kg" : "L";
                                     return (
                                       <div className="space-y-1.5 pt-0.5">
                                         <div className="flex flex-wrap items-center gap-1.5">
@@ -2302,8 +2306,8 @@ export function RecommendationForm({
                                         </div>
                                         <span className={`text-[10px] block font-semibold ${stock > 0 ? "text-emerald-600" : "text-amber-600"}`}>
                                           {stock > 0
-                                            ? `📦 Stock dispo : ${stock.toFixed(1)} L`
-                                            : `⚠️ Rupture (0 L) — Achat requis`}
+                                            ? `📦 Stock dispo : ${stock.toFixed(1)} ${stockUnit}`
+                                            : `⚠️ Stock non renseigné / 0 ${stockUnit}`}
                                         </span>
                                       </div>
                                     );
@@ -2894,6 +2898,7 @@ export function RecommendationForm({
         open={phytoAdvisorOpen}
         onOpenChange={setPhytoAdvisorOpen}
         cropGroup={cropGroups[0]}
+        plannedDate={phyDate || appDate}
         initialSpecies={(() => {
           const joined = cropGroups.map((g) => String(g).toLowerCase()).join(" ");
           if (joined.includes("oliv") || /\bp[1-4]\b/.test(joined)) return "olivier";

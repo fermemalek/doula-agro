@@ -162,7 +162,8 @@ describe("3. Stades Phénologiques, Abeilles & DAR", () => {
     expect(isFruitBearingStage("chute_feuilles")).toBe(false);
 
     const tavelure = PEST_TARGETS_DATABASE.find((p) => p.id === "pom_tavelure")!;
-    const options = PhytosanitaryEngine.evaluateTreatmentOptions({
+    // En dormance réelle (180 j avant récolte), aucun produit n'est bloqué par le DAR
+    const optionsFar = PhytosanitaryEngine.evaluateTreatmentOptions({
       targetPest: tavelure,
       parcelHistory: [],
       allIngredients: ACTIVE_INGREDIENTS_DATABASE,
@@ -173,12 +174,30 @@ describe("3. Stades Phénologiques, Abeilles & DAR", () => {
         isRainExpectedSoon: false,
         hasVisibleSymptoms: false,
         isRapidShootsGrowth: false,
-        daysBeforeHarvest: 2, // même si < DAR, hors stade fruitier donc DAR inactif
+        daysBeforeHarvest: 180,
         growthStage: "dormance",
       },
     });
-    expect(options.length).toBeGreaterThan(0);
-    expect(options.every((o) => !o.darBlocked)).toBe(true);
+    expect(optionsFar.length).toBeGreaterThan(0);
+    expect(optionsFar.every((o) => !o.darBlocked)).toBe(true);
+
+    // En revanche, si le passage est à 2 j de la récolte, le DAR bloque même si un stade non fruitier est forcé (alignement Guide = Formulaire)
+    const optionsTooClose = PhytosanitaryEngine.evaluateTreatmentOptions({
+      targetPest: tavelure,
+      parcelHistory: [],
+      allIngredients: ACTIVE_INGREDIENTS_DATABASE,
+      currentSeasonYear: 2026,
+      growthStage: "dormance",
+      crop: "pomme",
+      conditions: {
+        isRainExpectedSoon: false,
+        hasVisibleSymptoms: false,
+        isRapidShootsGrowth: false,
+        daysBeforeHarvest: 2,
+        growthStage: "dormance",
+      },
+    });
+    expect(optionsTooClose.filter((o) => Number(o.ingredient.phiDays ?? 0) > 2).every((o) => o.darBlocked)).toBe(true);
   });
 
   it("bloque strictement les pyréthrinoïdes / insecticides toxiques abeilles pendant la Floraison", () => {

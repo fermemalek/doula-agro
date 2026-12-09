@@ -83,6 +83,7 @@ interface PhytoAdvisorModalProps {
   initialSpecies?: PhytoCultureKey; // "olivier" | "nectarinier" | "pommier"
   selectedSpecies?: PhytoCultureKey[]; // 1 à 3 espèces cochées dans RecommendationForm
   estimatedSprayVolumeL?: number; // Volume cumulé estimé (500 L/parc. Olivier & Pommier, 1000 L/parc. Nectarine)
+  plannedDate?: string; // Date planifiée du passage (YYYY-MM-DD) pour calculer exactement le DAR par rapport à la récolte
   onSelectIngredient?: (
     ingredient: ActiveIngredient,
     pest: PestTarget,
@@ -105,6 +106,7 @@ export function PhytoAdvisorModal({
   initialSpecies,
   selectedSpecies,
   estimatedSprayVolumeL,
+  plannedDate,
   onSelectIngredient,
 }: PhytoAdvisorModalProps) {
   const { lang } = useTranslation();
@@ -232,24 +234,30 @@ export function PhytoAdvisorModal({
     }));
   }, [activeSpeciesList, currentCropAsCultureKey, selectedStage]);
 
+  const referenceDate = useMemo(() => {
+    if (plannedDate && /^\d{4}-\d{2}-\d{2}$/.test(plannedDate.trim())) {
+      const d = new Date(`${plannedDate.trim()}T12:00:00`);
+      if (!Number.isNaN(d.getTime())) return d;
+    }
+    return new Date();
+  }, [plannedDate]);
+
   const daysBeforeHarvest = useMemo(() => {
-    const now = new Date();
     if (isMultiSpecies) {
-      // En multi-espèces : retenir la récolte la plus proche parmi les espèces en stade fruitier (ou toutes si hors fruits)
       const fruitEntries = speciesStages.filter((s) => isFruitBearingStage(s.stage));
       const pool = fruitEntries.length > 0 ? fruitEntries : speciesStages;
       const diffs = pool.map((entry) => {
         const overrideIso =
           entry.species === currentCropAsCultureKey
             ? customHarvestDate
-            : getEstimatedHarvestDateISO(entry.species, '', now);
-        return Math.max(0, computeDaysBeforeHarvest(entry.species, now, overrideIso));
+            : getEstimatedHarvestDateISO(entry.species, '', referenceDate);
+        return Math.max(0, computeDaysBeforeHarvest(entry.species, referenceDate, overrideIso));
       });
       return diffs.length > 0 ? Math.min(...diffs) : 0;
     }
-    const computed = computeDaysBeforeHarvest(currentCrop, now, customHarvestDate);
+    const computed = computeDaysBeforeHarvest(currentCrop, referenceDate, customHarvestDate);
     return Math.max(0, computed);
-  }, [isMultiSpecies, speciesStages, currentCrop, currentCropAsCultureKey, customHarvestDate]);
+  }, [isMultiSpecies, speciesStages, currentCrop, currentCropAsCultureKey, customHarvestDate, referenceDate]);
 
   const cumulativeVolumeL = useMemo(() => {
     if (estimatedSprayVolumeL && estimatedSprayVolumeL > 0) return estimatedSprayVolumeL;
@@ -568,8 +576,8 @@ export function PhytoAdvisorModal({
       targetPest: activePest,
       parcelHistory: historyLogs,
       allIngredients: ACTIVE_INGREDIENTS_DATABASE,
-      currentSeasonYear: new Date().getFullYear(),
-      currentDate: new Date(),
+      currentSeasonYear: referenceDate.getFullYear(),
+      currentDate: referenceDate,
       conditions: actionConditions,
       growthStage: selectedStage,
       crop: currentCrop,
@@ -815,7 +823,7 @@ export function PhytoAdvisorModal({
                   </div>
 
                   <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-8 gap-1.5">
-                    {PHENOLOGICAL_STAGES.map((st) => {
+                    {PHENOLOGICAL_STAGES.filter((st) => !(currentCrop === 'olive' && st.id === 'chute_feuilles')).map((st) => {
                       const isSelected = selectedStage === st.id;
                       return (
                         <button

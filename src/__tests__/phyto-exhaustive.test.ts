@@ -86,11 +86,30 @@ describe("Suite Exhaustive PHYTO_DATABASE (165+ spécialités INPV & ferme)", ()
     expect(checkedCases).toBeGreaterThanOrEqual(3800);
     expect(beeFailures).toEqual([]);
 
-    // Vérifier qu'aucun produit n'est bloqué par le DAR sur un stade sans fruit
+    // Vérifier l'alignement strict du DAR (Ordre 006-C / Bilal P1) :
+    // - Si la date est loin de la récolte (ex. 180 j en dormance/post-récolte), aucun produit n'est bloqué par le DAR
+    // - Si daysBeforeHarvest = 1 (< DAR), le DAR bloque même si un stade non fruitier est forcé
     const tavelure = PEST_TARGETS_DATABASE.find((p) => p.id === "pom_tavelure")!;
     for (const stage of NON_FRUIT_STAGES) {
       expect(isFruitBearingStage(stage)).toBe(false);
-      const opts = PhytosanitaryEngine.evaluateTreatmentOptions({
+      const optsFar = PhytosanitaryEngine.evaluateTreatmentOptions({
+        targetPest: tavelure,
+        parcelHistory: [],
+        allIngredients: ACTIVE_INGREDIENTS_DATABASE,
+        currentSeasonYear: 2026,
+        growthStage: stage,
+        crop: "pomme",
+        conditions: {
+          isRainExpectedSoon: false,
+          hasVisibleSymptoms: false,
+          isRapidShootsGrowth: false,
+          daysBeforeHarvest: 180,
+          growthStage: stage,
+        },
+      });
+      expect(optsFar.every((o) => !o.darBlocked)).toBe(true);
+
+      const optsTooClose = PhytosanitaryEngine.evaluateTreatmentOptions({
         targetPest: tavelure,
         parcelHistory: [],
         allIngredients: ACTIVE_INGREDIENTS_DATABASE,
@@ -105,7 +124,7 @@ describe("Suite Exhaustive PHYTO_DATABASE (165+ spécialités INPV & ferme)", ()
           growthStage: stage,
         },
       });
-      expect(opts.every((o) => !o.darBlocked)).toBe(true);
+      expect(optsTooClose.filter((o) => Number(o.ingredient.phiDays ?? 0) > 1).every((o) => o.darBlocked)).toBe(true);
     }
   });
 
