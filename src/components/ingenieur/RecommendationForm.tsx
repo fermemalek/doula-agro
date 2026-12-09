@@ -34,8 +34,13 @@ import {
   validateFertigationDurations,
   computeBacTheoreticalWaterSummary,
 } from "@/lib/fertigation-safety";
+import { IS_ISOLATED_TEST_MODE } from "@/integrations/supabase/client";
 
-const DRAFT_STORAGE_PREFIX = "doula_reco_draft_v1_";
+export function buildRecoDraftStorageKey(accountId: string, isIsolatedEnv: boolean): string {
+  const safeEnv = isIsolatedEnv ? "isolated" : "prod";
+  const safeAccount = (accountId || "anon").trim().toLowerCase().replace(/[^a-z0-9@._-]/g, "_");
+  return `doula_reco_draft_v2_${safeEnv}_${safeAccount}`;
+}
 
 const getPhytoProductDetails = (pName: string, products: any[]) => {
   const staticPhyto = PHYTO_DATABASE.find(x => x.name === pName);
@@ -147,7 +152,10 @@ export function RecommendationForm({
   const { t, lang } = useTranslation();
   const { role, session } = useRole();
   const isAdminRole = role === "admin";
-  const draftStorageKey = `${DRAFT_STORAGE_PREFIX}${(session?.user?.id || session?.user?.email || role || "anon").toString().toLowerCase()}`;
+  const draftStorageKey = buildRecoDraftStorageKey(
+    (session?.user?.id || session?.user?.email || role || "anon").toString(),
+    IS_ISOLATED_TEST_MODE
+  );
   const isAr = lang === "ar";
   const [duplicateMode, setDuplicateMode] = useState(isDuplicate);
   const [draftRestored, setDraftRestored] = useState(false);
@@ -442,14 +450,18 @@ export function RecommendationForm({
     const chosenDosage = commercialProduct?.dosage || ingredient.standardDose || "";
     const chosenDar = commercialProduct?.dar || `${ingredient.phiDays}j`;
     const chosenPrice = commercialProduct?.price || "0";
-    const chosenVolume = commercialProduct?.volume || "100 L";
 
     const targetIdx = phyProducts.findIndex((p) => !p.product);
+    // Préserver impérativement le volume de bouillie déjà saisi sur le passage (ne jamais écraser par le conditionnement commercial)
+    const preservedSprayVolume =
+      (targetIdx !== -1 ? phyProducts[targetIdx]?.volume?.trim() : "") ||
+      phyProducts.find((p) => p.volume?.trim())?.volume?.trim() ||
+      "1000";
     const newRow = {
       product: chosenName,
       cible: `${pestLabel} — ${activeLabel}${codeGroup ? ` (${codeGroup})` : ""}`,
       dosage: chosenDosage,
-      volume: chosenVolume,
+      volume: preservedSprayVolume,
       dar: chosenDar,
       price: chosenPrice,
     };

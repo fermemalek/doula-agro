@@ -8,6 +8,8 @@ import {
   computeTheoreticalDissolutionWaterL,
   computeBacTheoreticalWaterSummary,
 } from "@/lib/fertigation-safety";
+import { isPermanentServerRejection } from "@/lib/cloud/recommendations";
+import { buildRecoDraftStorageKey } from "@/components/ingenieur/RecommendationForm";
 import type { Recommendation } from "@/lib/cloud/recommendations";
 import type { Parcel } from "@/data/parcels";
 
@@ -226,5 +228,78 @@ describe("ORDRE MAESTRO 006 — Lot 4 : Fertigation (Durées & Eau de dissolutio
     );
     expect(summary.totalKg).toBe(20);
     expect(summary.minWaterLiters).toBe(2000);
+  });
+});
+
+describe("ORDRE MAESTRO 006-B — Contre-revue Bilal (Cloisonnement brouillons, Refus RLS vs Offline, Quotas)", () => {
+  it("cloisonne strictement la clé de brouillon par compte et par environnement sans collision", () => {
+    const kZeinabProd = buildRecoDraftStorageKey("zeinab@ferme.dz", false);
+    const kAdminProd = buildRecoDraftStorageKey("admin@ferme.dz", false);
+    const kZeinabIso = buildRecoDraftStorageKey("zeinab@ferme.dz", true);
+
+    expect(kZeinabProd).not.toBe(kAdminProd);
+    expect(kZeinabProd).not.toBe(kZeinabIso);
+    expect(kZeinabProd).not.toBe("doula_reco_draft_v1");
+    expect(kZeinabIso).toContain("isolated");
+  });
+
+  it("distingue refus serveur définitif (RLS/403/401/42501) d'une panne réseau transitoire", () => {
+    expect(isPermanentServerRejection({ code: "42501", message: "permission denied for table recommendations" })).toBe(true);
+    expect(isPermanentServerRejection({ status: 403, message: "Forbidden" })).toBe(true);
+    expect(isPermanentServerRejection({ status: 401, message: "Unauthorized" })).toBe(true);
+    expect(isPermanentServerRejection({ code: "PGRST301", message: "JWT expired" })).toBe(true);
+    expect(isPermanentServerRejection({ message: "isolated_test_mode: blocked" })).toBe(true);
+
+    // Panne réseau transitoire -> ne doit PAS être classée comme refus définitif
+    expect(isPermanentServerRejection(new TypeError("Failed to fetch"))).toBe(false);
+    expect(isPermanentServerRejection({ status: 503, message: "Service Unavailable" })).toBe(false);
+    expect(isPermanentServerRejection(null)).toBe(false);
+  });
+
+  it("évite le double comptage lors de la conversion réservation -> exécution et libère le quota si annulée", () => {
+    // Score (FRAC 3) a un quota saisonnier max 2 ou 3 ; simulons 1 réservation 'envoyee' déjà exécutée (même recoId)
+    const recoExec = {
+      id: "reco-conv-1",
+      kind: "phytosanitaire",
+      title: "Score 1",
+      comment: "",
+      parcel_ids: ["P7"],
+      payload: {
+        crop_group: ["pommiers"],
+        program: { kind: "phytosanitaire", date: "2026-03-01", products: [{ product: "Score" }] },
+      },
+      photo_urls: [],
+      status: "acceptee",
+      created_at: "2026-03-01T08:00:00Z",
+    } as unknown as Recommendation;
+
+    const moduleRecordSameReco = {
+      id: "mod-1",
+      parcelId: "P7",
+      module: "phytosanitaire",
+      date: "2026-03-01",
+      recoId: "reco-conv-1",
+      data: { products: [{ product: "Score" }] },
+    };
+
+    // Une 2e application à +60 jours (> 45j) ne doit pas être bloquée par double comptage de reco-conv-1
+    const conflictsAfterConversion = evaluatePhytoTemporalConflicts({
+      proposedProducts: [{ product: "Score", date: "2026-05-10" }],
+      targetCropGroups: ["pommiers"],
+      allRecommendations: [recoExec],
+      modulePhytoRecords: [moduleRecordSameReco as any],
+      lang: "fr",
+    });
+    expect(conflictsAfterConversion.filter((c) => c.rule === "quota_season")).toHaveLength(0);
+
+    // Si la réservation est annulée (absente de allRecommendations), aucun conflit
+    const conflictsAfterCancel = evaluatePhytoTemporalConflicts({
+      proposedProducts: [{ product: "Score", date: "2026-03-05" }],
+      targetCropGroups: ["pommiers"],
+      allRecommendations: [],
+      modulePhytoRecords: [],
+      lang: "fr",
+    });
+    expect(conflictsAfterCancel).toHaveLength(0);
   });
 });

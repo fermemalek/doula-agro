@@ -38,9 +38,25 @@ CREATE POLICY "supplier_purchases_admin_only_write"
   USING (public.is_farm_admin())
   WITH CHECK (public.is_farm_admin());
 
+-- Helper sécurisé : vérifie si l'utilisateur authentifié possède le rôle 'ingenieur'
+CREATE OR REPLACE FUNCTION public.is_farm_ingenieur()
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+AS $$
+  SELECT EXISTS (
+    SELECT 1
+    FROM public.user_roles
+    WHERE user_id = auth.uid()
+      AND role = 'ingenieur'
+  );
+$$;
+
 -- 2. Table recommendations :
---    - Un Ingénieur ne peut insérer que des recommandations avec status = 'envoyee' (jamais 'acceptee' directe).
+--    - Un Ingénieur (rôle vérifié) ne peut insérer que des recommandations avec status = 'envoyee' (jamais 'acceptee' directe).
 --    - Un Ingénieur ne peut modifier que ses propres recommandations encore en statut 'envoyee'.
+--    - Un Exécutant ne peut ni insérer ni modifier de recommandations.
 --    - Seul un Administrateur peut passer une recommandation à 'acceptee' ou 'rejetee'.
 ALTER TABLE public.recommendations ENABLE ROW LEVEL SECURITY;
 
@@ -51,7 +67,7 @@ CREATE POLICY "recommendations_ingenieur_insert_pending"
   TO authenticated
   WITH CHECK (
     public.is_farm_admin()
-    OR (status = 'envoyee' AND created_by = auth.uid())
+    OR (public.is_farm_ingenieur() AND status = 'envoyee' AND created_by = auth.uid())
   );
 
 DROP POLICY IF EXISTS "recommendations_ingenieur_update_own_pending" ON public.recommendations;
@@ -61,9 +77,9 @@ CREATE POLICY "recommendations_ingenieur_update_own_pending"
   TO authenticated
   USING (
     public.is_farm_admin()
-    OR (status = 'envoyee' AND created_by = auth.uid())
+    OR (public.is_farm_ingenieur() AND status = 'envoyee' AND created_by = auth.uid())
   )
   WITH CHECK (
     public.is_farm_admin()
-    OR (status = 'envoyee' AND created_by = auth.uid())
+    OR (public.is_farm_ingenieur() AND status = 'envoyee' AND created_by = auth.uid())
   );

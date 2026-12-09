@@ -1,7 +1,7 @@
 import { useNavigate, Link } from "@/lib/router-compat";
 import { useState, type FormEvent } from "react";
 import { createClient } from "@supabase/supabase-js";
-import { supabase } from "@/integrations/supabase/client";
+import { supabase, IS_ISOLATED_TEST_MODE } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -21,20 +21,26 @@ import {
   clearCachedRoles,
   inferFallbackRoleFromUser,
   resolveAccountRealRole,
+  ISOLATED_TEST_ACCOUNTS,
+  signInIsolatedTestAccount,
+  type IsolatedTestAccountKey,
   type Role,
 } from "@/lib/role";
 import { getUserAvatar } from "@/lib/avatars";
 
-const SUPABASE_URL = "https://krmvdahejfczrziobesi.supabase.co";
-const SUPABASE_PUBLISHABLE_KEY = "sb_publishable_9GTs8V5G33NYHqEQUPoHzA_Nd4xHgRq";
+const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL || "https://krmvdahejfczrziobesi.supabase.co";
+const SUPABASE_PUBLISHABLE_KEY =
+  import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY || "sb_publishable_9GTs8V5G33NYHqEQUPoHzA_Nd4xHgRq";
 
-const tempClient = createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
-  auth: {
-    persistSession: false,
-    autoRefreshToken: false,
-    detectSessionInUrl: false,
-  },
-});
+const tempClient = IS_ISOLATED_TEST_MODE
+  ? null
+  : createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
+      auth: {
+        persistSession: false,
+        autoRefreshToken: false,
+        detectSessionInUrl: false,
+      },
+    });
 
 /**
  * Génère un identifiant d'authentification déterministe lorsque l'administrateur
@@ -75,6 +81,10 @@ function LoginPage() {
 
   async function handleEmergencyReset(e: React.FormEvent) {
     e.preventDefault();
+    if (IS_ISOLATED_TEST_MODE || !tempClient) {
+      toast.error("Mode test isolé : réinitialisation distante désactivée (0 accès production).");
+      return;
+    }
     const cleanUser = resetIdentifier.trim().toLowerCase();
     const newPwd = resetNewPassword.trim();
     if (!cleanUser || newPwd.length < 6) {
@@ -315,6 +325,45 @@ function LoginPage() {
                   <span>Remplir avec l'identifiant Zeinab</span>
                 </button>
               </div>
+            </div>
+          </div>
+        )}
+
+        {IS_ISOLATED_TEST_MODE && (
+          <div className="rounded-xl border-2 border-emerald-500/50 bg-emerald-500/10 p-3.5 space-y-2.5 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-extrabold text-emerald-800 dark:text-emerald-200">
+                🧪 MODE RECETTE ISOLÉE (0 écriture prod)
+              </span>
+              <span className="text-[10px] font-mono bg-emerald-600 text-white px-2 py-0.5 rounded-full">
+                SANDBOX
+              </span>
+            </div>
+            <p className="text-[11px] text-muted-foreground leading-snug">
+              Connexion fictive locale uniquement. Aucun appel ni écriture vers la base de production Supabase.
+            </p>
+            <div className="grid grid-cols-1 gap-1.5">
+              {(Object.keys(ISOLATED_TEST_ACCOUNTS) as IsolatedTestAccountKey[]).map((key) => {
+                const acc = ISOLATED_TEST_ACCOUNTS[key];
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => {
+                      if (signInIsolatedTestAccount(key)) {
+                        toast.success(`Session test isolée : ${acc.fullName}`);
+                        navigate("/");
+                      }
+                    }}
+                    className="w-full text-left px-3 py-2 rounded-lg border border-emerald-600/30 bg-background hover:bg-emerald-500/15 font-bold text-xs transition flex items-center justify-between"
+                  >
+                    <span>{acc.labelFr}</span>
+                    <span className="text-[10px] font-mono uppercase text-emerald-700 dark:text-emerald-300">
+                      {acc.role}
+                    </span>
+                  </button>
+                );
+              })}
             </div>
           </div>
         )}

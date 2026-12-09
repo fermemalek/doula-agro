@@ -277,6 +277,39 @@ export interface CreateRecommendationInput {
   status?: RecoStatus;
 }
 
+/**
+ * Distingue un refus serveur définitif (RLS, 401/403/422, contrainte SQL, mode test isolé)
+ * d'une panne réseau transitoire afin de ne JAMAIS rejouer une opération refusée en file hors ligne.
+ */
+export function isPermanentServerRejection(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const e = err as Record<string, unknown>;
+  const status = Number(e.status || e.statusCode || 0);
+  if (status === 401 || status === 403 || status === 400 || status === 409 || status === 422) {
+    return true;
+  }
+  const code = String(e.code || "").toUpperCase();
+  if (
+    code === "42501" ||
+    code === "23505" ||
+    code === "23503" ||
+    code === "23514" ||
+    code === "PGRST301" ||
+    code === "PGRST116"
+  ) {
+    return true;
+  }
+  const msg = String(e.message || e.error || "").toLowerCase();
+  return (
+    msg.includes("row-level security") ||
+    msg.includes("permission denied") ||
+    msg.includes("forbidden") ||
+    msg.includes("unauthorized") ||
+    msg.includes("isolated_test_mode") ||
+    msg.includes("violates")
+  );
+}
+
 export function useRecommendationActions() {
   const qc = useQueryClient();
 
@@ -495,9 +528,9 @@ export function useRecommendationActions() {
         return old.map((r) => (r.id === input.id ? { ...r, ...patch } : r));
       });
 
-      // 2. Écriture directe immédiate dans Supabase avec vérification effective du nombre de lignes modifiées (détection refus RLS)
+      // 2. Écriture directe immédiate dans Supabase avec distinction refus définitif vs panne transitoire
       let directUpdated = false;
-      let rlsDenied = false;
+      let permanentRejectionMsg: string | null = null;
       try {
         const { data: updatedRows, error } = await supabase
           .from("recommendations")
@@ -505,20 +538,28 @@ export function useRecommendationActions() {
           .eq("id", input.id)
           .select("id");
         if (error) {
-          console.warn("Direct update to recommendations error:", error);
+          if (isPermanentServerRejection(error)) {
+            permanentRejectionMsg = `Modification refusée par le serveur (${error.code || "RLS/403"}) : ${error.message}`;
+          } else {
+            console.warn("Direct update transient error:", error);
+          }
         } else if (Array.isArray(updatedRows) && updatedRows.length > 0) {
           directUpdated = true;
         } else {
-          rlsDenied = true;
+          permanentRejectionMsg = "Modification refusée par les permissions serveur (RLS : 0 ligne mise à jour).";
         }
       } catch (err) {
-        console.warn("Direct update to recommendations failed:", err);
+        if (isPermanentServerRejection(err)) {
+          permanentRejectionMsg = err instanceof Error ? err.message : "Modification refusée définitivement par le serveur.";
+        } else {
+          console.warn("Direct update to recommendations failed (transient):", err);
+        }
       }
 
-      if (rlsDenied) {
-        // Annuler la mise à jour optimiste : la politique RLS serveur a refusé la modification (0 ligne affectée)
+      if (permanentRejectionMsg) {
+        // Annuler la mise à jour optimiste et NE PAS mettre en file hors-ligne une opération refusée
         void qc.invalidateQueries({ queryKey: KEY });
-        throw new Error("Modification refusée par les permissions serveur (RLS : 0 ligne mise à jour).");
+        throw new Error(permanentRejectionMsg);
       }
 
       // 3. File d'attente hors-ligne seulement si l'écriture directe a échoué

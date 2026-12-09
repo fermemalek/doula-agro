@@ -65,6 +65,7 @@ jobs:
             exit 1
           fi
           npm run build:mobile
+          zip -r doula-agro-ordre006-web-recette.zip dist/
 
       - name: Sync Capacitor Android project
         run: npx cap sync android
@@ -117,6 +118,7 @@ jobs:
           name: doula-agro-ordre006-test-apk
           path: |
             doula-agro-ordre006-test.apk
+            doula-agro-ordre006-web-recette.zip
             SHA256SUMS.txt
             BUILD_PROVENANCE.txt
             apk-signature.txt
