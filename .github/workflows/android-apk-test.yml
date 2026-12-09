@@ -74,7 +74,7 @@ jobs:
         run: |
           sed -i 's/\r$//' gradlew
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon --stacktrace
+          ./gradlew assembleDebug -PisolatedTestBuild --no-daemon --stacktrace
 
       - name: Verify APK signature, distinct applicationId & SHA256
         run: |
