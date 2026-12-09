@@ -50,6 +50,16 @@ vi.mock("@/lib/i18n", () => ({
   }),
 }));
 
+vi.mock("@/lib/role", () => ({
+  useRole: () => ({
+    role: "ingenieur",
+    realRole: "ingenieur",
+    canSwitchRole: false,
+    isAdmin: false,
+    switchRole: vi.fn(),
+  }),
+}));
+
 vi.mock("@/components/ingenieur/PhytoAdvisorModal", () => ({
   PhytoAdvisorModal: () => null,
 }));
@@ -102,6 +112,7 @@ function setupPhytoTwoProductsForm() {
 describe("Tests d'intégration UI — RecommendationForm (Tank-Mix & Double Emploi)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    localStorage.clear();
     mockExistingRecos = [];
     createMutateAsync.mockResolvedValue({ id: "created-reco-1" });
   });
@@ -122,9 +133,10 @@ describe("Tests d'intégration UI — RecommendationForm (Tank-Mix & Double Empl
     expect(screen.getByText(/Double emploi de la même matière active/i)).toBeInTheDocument();
     expect(screen.getByText(/⛔ Bloquant/i)).toBeInTheDocument();
 
-    // Les deux boutons de soumission sont désactivés et affichent le motif de blocage
+    // Le bouton de soumission Ingénieur est désactivé (et le bouton d'auto-validation Admin n'est pas affiché)
     const blockedBtns = screen.getAllByRole("button", { name: /Bloqué : Double emploi de matière active/i });
-    expect(blockedBtns.length).toBe(2);
+    expect(blockedBtns.length).toBe(1);
+    expect(screen.queryByRole("button", { name: /Mois précédent/i })).not.toBeInTheDocument();
     for (const btn of blockedBtns) {
       expect(btn).toBeDisabled();
       fireEvent.click(btn);
@@ -146,9 +158,9 @@ describe("Tests d'intégration UI — RecommendationForm (Tank-Mix & Double Empl
     expect(screen.getByText(/Conflit de groupe de résistance \(FRAC 7 commun\)/i)).toBeInTheDocument();
     expect(screen.getByText(/FRAC 7 - SDHI/i)).toBeInTheDocument();
 
-    // Boutons désactivés
+    // Bouton désactivé (1 seul bouton pour le rôle Ingénieur)
     const blockedBtns = screen.getAllByRole("button", { name: /Bloqué : Incompatibilité Tank-Mix/i });
-    expect(blockedBtns.length).toBe(2);
+    expect(blockedBtns.length).toBe(1);
     for (const btn of blockedBtns) {
       expect(btn).toBeDisabled();
       fireEvent.click(btn);
@@ -220,9 +232,9 @@ describe("Tests d'intégration UI — RecommendationForm (Tank-Mix & Double Empl
     expect(screen.getByText(/Répétition interdite à ≤ 14 jours/i)).toBeInTheDocument();
     expect(screen.getAllByText(/2026-11-01/).length).toBeGreaterThanOrEqual(1);
 
-    // Boutons désactivés et 0 appel create
+    // Bouton désactivé et 0 appel create
     const blockedBtns = screen.getAllByRole("button", { name: /Bloqué : Répétition ≤ 14 jours/i });
-    expect(blockedBtns.length).toBe(2);
+    expect(blockedBtns.length).toBe(1);
     for (const btn of blockedBtns) {
       expect(btn).toBeDisabled();
       fireEvent.click(btn);

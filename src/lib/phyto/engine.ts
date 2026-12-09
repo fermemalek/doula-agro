@@ -1029,6 +1029,7 @@ export function getPestVisualAsset(pest: { id: string; category?: string; primar
 export interface PhytoTemporalConflict {
   isBlocking: boolean;
   rule: 'interval_14d' | 'rotation_group' | 'quota_season' | 'multisite_notice';
+  conflictCategory?: 'executed' | 'reserved' | 'draft_interpassage';
   productName: string;
   conflictProductName: string;
   conflictDate: string;
@@ -1039,7 +1040,21 @@ export interface PhytoTemporalConflict {
   message: string;
 }
 
-const MULTISITE_CODE_RE = /\b(FRAC\s*M0?[1-9]|IRAC\s*UN|ADJUVANT|ATTRACTIF)\b/i;
+// Exempter uniquement les vrais multi-sites (FRAC M*) et les huiles minérales (action physique),
+// jamais un IRAC UN générique (mode d'action inconnu / incertain).
+const MULTISITE_CODE_RE = /\b(FRAC\s*M0?[1-9]|HUILE_MINERALE|ADJUVANT|ATTRACTIF)\b/i;
+
+function isExecutedStatusOnly(status: string | undefined): boolean {
+  const s = normalizePhytoStr(status);
+  return ['executed', 'execute', 'executee', 'done', 'fait', 'termine', 'terminee'].includes(s);
+}
+
+export interface QuotaBreakdown {
+  executedCount: number;
+  reservedCount: number;
+  totalActiveCount: number;
+  maxPerSeason: number | null;
+}
 
 function normalizePhytoStr(v: string | undefined): string {
   return (v || '')
@@ -1064,6 +1079,10 @@ function extractResistanceCodes(productName: string): string[] {
   const code = getIracFracCode(productName);
   const dbMatch = PHYTO_DATABASE.find((p) => normalizePhytoStr(p.name) === normalizePhytoStr(productName));
   const raw = code || COMMERCIAL_TO_ACTIVE[productName]?.codeGroup || dbMatch?.codeGroup || '';
+  const activeLower = normalizePhytoStr(getMatiereActive(productName) || dbMatch?.matiereActive || productName);
+  if (activeLower.includes('huile')) {
+    return ['HUILE_MINERALE'];
+  }
   if (!raw) return [];
   return raw
     .split('+')
@@ -1131,6 +1150,7 @@ export function evaluatePhytoTemporalConflicts(params: {
   allRecommendations: any[];
   modulePhytoRecords?: any[];
   excludeRecoId?: string | null;
+  ignoreFutureHistory?: boolean;
   lang?: 'fr' | 'ar';
 }): PhytoTemporalConflict[] {
   const {
@@ -1139,6 +1159,7 @@ export function evaluatePhytoTemporalConflicts(params: {
     allRecommendations,
     modulePhytoRecords = [],
     excludeRecoId = null,
+    ignoreFutureHistory = false,
     lang = 'fr',
   } = params;
 
@@ -1234,7 +1255,8 @@ export function evaluatePhytoTemporalConflicts(params: {
   // Trier l'historique par date décroissante pour identifier le traitement immédiatement précédent
   const sortedExisting = [...existingApps].sort((a, b) => b.date.localeCompare(a.date));
 
-  for (const prop of proposedProducts) {
+  for (let propIdx = 0; propIdx < proposedProducts.length; propIdx++) {
+    const prop = proposedProducts[propIdx];
     const prodName = (prop.product || '').trim();
     const propDate = String(prop.date || '').slice(0, 10);
     if (!prodName || !/^\d{4}-\d{2}-\d{2}$/.test(propDate)) continue;
@@ -1244,8 +1266,13 @@ export function evaluatePhytoTemporalConflicts(params: {
     const propCodes = extractResistanceCodes(prodName);
     const propSingleSiteCodes = propCodes.filter((c) => !isMultisiteCode(c));
 
+    // Filtrer les dates futures si consultation rétroactive d'une ancienne ordonnance
+    const comparableExisting = ignoreFutureHistory
+      ? sortedExisting.filter((ex) => ex.date <= propDate)
+      : sortedExisting;
+
     // A. Vérifier intervalle <= 14 jours (même produit ou même matière active)
-    for (const ex of sortedExisting) {
+    for (const ex of comparableExisting) {
       const diff = Math.abs(daysBetweenISO(propDate, ex.date));
       const sameProd = normalizePhytoStr(ex.productName) === propNormName;
       const sameActive =
@@ -1254,9 +1281,13 @@ export function evaluatePhytoTemporalConflicts(params: {
         propActives.some((a) => ex.activeTokens.includes(a));
 
       if ((sameProd || sameActive) && diff <= 14) {
+        const cat = isExecutedStatusOnly(ex.status) ? 'executed' : 'reserved';
+        const statusTagFr = cat === 'executed' ? 'exécuté' : 'réservé / en attente';
+        const statusTagAr = cat === 'executed' ? 'منفّذ' : 'محجوز / قيد الانتظار';
         pushUnique({
           isBlocking: true,
           rule: 'interval_14d',
+          conflictCategory: cat,
           productName: prodName,
           conflictProductName: ex.productName,
           conflictDate: ex.date,
@@ -1266,18 +1297,18 @@ export function evaluatePhytoTemporalConflicts(params: {
             ? `⛔ تكرار ممنوع خلال ≤ 14 يوماً (${prodName})`
             : `⛔ Répétition interdite à ≤ 14 jours (${prodName})`,
           message: isAr
-            ? `⛔ لا يمكن تكرار ${prodName} أو نفس المادة الفعالة خلال أقل من 14 يوماً (توجد توصية بتاريخ ${ex.date} — ${ex.productName}).`
-            : `⛔ Impossible de répéter ${prodName} ou la même matière active à ≤ 14 jours d'écart (recommandation existante le ${ex.date} — ${ex.productName}).`,
+            ? `⛔ لا يمكن تكرار ${prodName} أو نفس المادة الفعالة خلال أقل من 14 يوماً (${statusTagAr} بتاريخ ${ex.date} — ${ex.productName}).`
+            : `⛔ Impossible de répéter ${prodName} ou la même matière active à ≤ 14 jours d'écart (${statusTagFr} le ${ex.date} — ${ex.productName}).`,
         });
       }
     }
 
-    // B. Vérifier même groupe FRAC/IRAC consécutif ou < 45 jours (hors multisites M01/M02/M04/M09)
+    // B. Vérifier même groupe FRAC/IRAC consécutif ou < 45 jours (hors multisites M01/M02/M04/M09 & huiles)
     if (propSingleSiteCodes.length > 0) {
-      const priorBeforeDate = sortedExisting.filter((ex) => ex.date <= propDate);
+      const priorBeforeDate = comparableExisting.filter((ex) => ex.date <= propDate);
       const immediatePrevDate = priorBeforeDate.length > 0 ? priorBeforeDate[0].date : null;
 
-      for (const ex of sortedExisting) {
+      for (const ex of comparableExisting) {
         const sharedCodes = propSingleSiteCodes.filter((c) => ex.codes.includes(c));
         if (sharedCodes.length === 0) continue;
 
@@ -1286,9 +1317,13 @@ export function evaluatePhytoTemporalConflicts(params: {
 
         if (diff < 45 || isConsecutive) {
           const sharedStr = sharedCodes.join(' + ');
+          const cat = isExecutedStatusOnly(ex.status) ? 'executed' : 'reserved';
+          const statusTagFr = cat === 'executed' ? 'exécuté' : 'réservé / en attente';
+          const statusTagAr = cat === 'executed' ? 'منفّذ' : 'محجوز / قيد الانتظار';
           pushUnique({
             isBlocking: true,
             rule: 'rotation_group',
+            conflictCategory: cat,
             productName: prodName,
             conflictProductName: ex.productName,
             conflictDate: ex.date,
@@ -1299,19 +1334,83 @@ export function evaluatePhytoTemporalConflicts(params: {
               ? `⛔ حظر تناوب مجموعة المقاومة (${sharedStr})`
               : `⛔ Rotation FRAC/IRAC obligatoire (${sharedStr})`,
             message: isAr
-              ? `⛔ لا يمكن تكرار ${prodName} أو نفس مجموعة المقاومة (${sharedStr}) خلال أقل من 45 يوماً أو بشكل متتالي (توجد توصية بتاريخ ${ex.date} — ${ex.productName}).`
-              : `⛔ Impossible de répéter le groupe ${sharedStr} (${prodName}) à moins de 45 jours ou consécutivement (recommandation existante le ${ex.date} — ${ex.productName}).`,
+              ? `⛔ لا يمكن تكرار ${prodName} أو نفس مجموعة المقاومة (${sharedStr}) خلال أقل من 45 يوماً أو بشكل متتالي (${statusTagAr} بتاريخ ${ex.date} — ${ex.productName}).`
+              : `⛔ Impossible de répéter le groupe ${sharedStr} (${prodName}) à moins de 45 jours ou consécutivement (${statusTagFr} le ${ex.date} — ${ex.productName}).`,
           });
         }
       }
     }
 
-    // C. Vérifier quota annuel max/saison
+    // B bis. Contrôle INTERPASSAGES au sein du même brouillon non encore enregistré
+    for (let otherIdx = 0; otherIdx < propIdx; otherIdx++) {
+      const other = proposedProducts[otherIdx];
+      const otherName = (other.product || '').trim();
+      const otherDate = String(other.date || '').slice(0, 10);
+      if (!otherName || !/^\d{4}-\d{2}-\d{2}$/.test(otherDate)) continue;
+      // Même passage exact : déjà contrôlé par checkTankMixCompatibility
+      if (other.passageLabel && prop.passageLabel && other.passageLabel === prop.passageLabel && otherDate === propDate) {
+        continue;
+      }
+
+      const diff = Math.abs(daysBetweenISO(propDate, otherDate));
+      const otherActives = extractActiveTokens(otherName);
+      const otherCodes = extractResistanceCodes(otherName);
+      const sameProd = normalizePhytoStr(otherName) === propNormName;
+      const sameActive =
+        propActives.length > 0 &&
+        otherActives.length > 0 &&
+        propActives.some((a) => otherActives.includes(a));
+
+      if ((sameProd || sameActive) && diff <= 14) {
+        pushUnique({
+          isBlocking: true,
+          rule: 'interval_14d',
+          conflictCategory: 'draft_interpassage',
+          productName: prodName,
+          conflictProductName: otherName,
+          conflictDate: otherDate,
+          conflictStatus: 'brouillon_interpassage',
+          daysDiff: diff,
+          title: isAr
+            ? `⛔ تعارض بين الرشات في نفس المسودة (≤ 14 يوماً)`
+            : `⛔ Conflit inter-passages dans le brouillon (≤ 14 jours)`,
+          message: isAr
+            ? `⛔ لا يمكن تكرار ${prodName} (${propDate}) مع ${otherName} (${otherDate}) في نفس المسودة بفاصل ${diff} يوماً.`
+            : `⛔ Impossible de répéter ${prodName} (${propDate}) avec ${otherName} (${otherDate}) entre passages du même brouillon (${diff} j d'écart).`,
+        });
+      }
+
+      if (propSingleSiteCodes.length > 0) {
+        const sharedCodes = propSingleSiteCodes.filter((c) => otherCodes.includes(c));
+        if (sharedCodes.length > 0 && diff < 45) {
+          const sharedStr = sharedCodes.join(' + ');
+          pushUnique({
+            isBlocking: true,
+            rule: 'rotation_group',
+            conflictCategory: 'draft_interpassage',
+            productName: prodName,
+            conflictProductName: otherName,
+            conflictDate: otherDate,
+            conflictStatus: 'brouillon_interpassage',
+            sharedCode: sharedStr,
+            daysDiff: diff,
+            title: isAr
+              ? `⛔ تعارض مجموعة المقاومة بين الرشات (${sharedStr})`
+              : `⛔ Rotation FRAC/IRAC inter-passages (${sharedStr})`,
+            message: isAr
+              ? `⛔ الرشة (${prodName}، ${propDate}) تشترك في المجموعة ${sharedStr} مع رشة أخرى في نفس المسودة (${otherName}، ${otherDate} — فاصل ${diff} يوماً < 45).`
+              : `⛔ Conflit inter-passages dans le brouillon : ${prodName} (${propDate}) et ${otherName} (${otherDate}) partagent le groupe ${sharedStr} (${diff} j < 45 j).`,
+          });
+        }
+      }
+    }
+
+    // C. Vérifier quota annuel max/saison (distinction consommé/exécuté vs réservé/planifié, sans double comptage)
     const maxPerSeason = getMaxPerSeasonForProduct(prodName);
     if (maxPerSeason) {
       const primarySpecies = targetTokens.has('oliviers') ? 'olivier' : 'pommier';
       const season = getAgriculturalSeason(primarySpecies, propDate);
-      const sameSeasonApps = sortedExisting.filter((ex) => {
+      const sameSeasonApps = comparableExisting.filter((ex) => {
         if (ex.date < season.startDate || ex.date > season.endDate) return false;
         const sameProd = normalizePhytoStr(ex.productName) === propNormName;
         const sameActive =
@@ -1320,21 +1419,25 @@ export function evaluatePhytoTemporalConflicts(params: {
           propActives.some((a) => ex.activeTokens.includes(a));
         return sameProd || sameActive;
       });
+      const executedCount = sameSeasonApps.filter((ex) => isExecutedStatusOnly(ex.status)).length;
+      const reservedCount = sameSeasonApps.length - executedCount;
       if (sameSeasonApps.length >= maxPerSeason) {
         const lastDate = sameSeasonApps[0].date;
+        const cat = executedCount >= maxPerSeason ? 'executed' : 'reserved';
         pushUnique({
           isBlocking: true,
           rule: 'quota_season',
+          conflictCategory: cat,
           productName: prodName,
           conflictProductName: sameSeasonApps[0].productName,
           conflictDate: lastDate,
           conflictStatus: sameSeasonApps[0].status,
           title: isAr
             ? `⛔ تم بلوغ الحد الأقصى السنوي (${sameSeasonApps.length}/${maxPerSeason})`
-            : `⛔ Quota annuel atteint (${sameSeasonApps.length}/${maxPerSeason})`,
+            : `⛔ Quota annuel atteint (${executedCount} exécuté(s) + ${reservedCount} réservé(s) / ${maxPerSeason})`,
           message: isAr
-            ? `⛔ تم تجاوز الحد الأقصى السنوي لـ ${prodName} (${sameSeasonApps.length}/${maxPerSeason} في الموسم ${season.label} — آخر توصية بتاريخ ${lastDate}).`
-            : `⛔ Quota annuel dépassé pour ${prodName} (${sameSeasonApps.length}/${maxPerSeason} autorisé(s) sur la campagne ${season.label} — dernière recommandation le ${lastDate}).`,
+            ? `⛔ تم تجاوز الحد الأقصى السنوي لـ ${prodName} (${executedCount} منفّذ + ${reservedCount} محجوز / ${maxPerSeason} في الموسم ${season.label} — آخر توصية بتاريخ ${lastDate}).`
+            : `⛔ Quota annuel dépassé pour ${prodName} (${executedCount} exécuté(s) + ${reservedCount} réservé(s) / ${maxPerSeason} autorisé(s) sur la campagne ${season.label} — dernière recommandation le ${lastDate}).`,
         });
       }
     }

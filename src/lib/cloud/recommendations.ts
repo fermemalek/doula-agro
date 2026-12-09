@@ -495,16 +495,30 @@ export function useRecommendationActions() {
         return old.map((r) => (r.id === input.id ? { ...r, ...patch } : r));
       });
 
-      // 2. Écriture directe immédiate dans Supabase
+      // 2. Écriture directe immédiate dans Supabase avec vérification effective du nombre de lignes modifiées (détection refus RLS)
       let directUpdated = false;
+      let rlsDenied = false;
       try {
-        const { error } = await supabase
+        const { data: updatedRows, error } = await supabase
           .from("recommendations")
           .update(patch as never)
-          .eq("id", input.id);
-        if (!error) directUpdated = true;
+          .eq("id", input.id)
+          .select("id");
+        if (error) {
+          console.warn("Direct update to recommendations error:", error);
+        } else if (Array.isArray(updatedRows) && updatedRows.length > 0) {
+          directUpdated = true;
+        } else {
+          rlsDenied = true;
+        }
       } catch (err) {
         console.warn("Direct update to recommendations failed:", err);
+      }
+
+      if (rlsDenied) {
+        // Annuler la mise à jour optimiste : la politique RLS serveur a refusé la modification (0 ligne affectée)
+        void qc.invalidateQueries({ queryKey: KEY });
+        throw new Error("Modification refusée par les permissions serveur (RLS : 0 ligne mise à jour).");
       }
 
       // 3. File d'attente hors-ligne seulement si l'écriture directe a échoué
@@ -585,7 +599,7 @@ export function useRecommendationActions() {
           title: targetReco?.title,
           parcelIds: targetReco?.parcel_ids,
         });
-      } catch {}
+      } catch { }
 
       if (typeof window !== "undefined") {
         try {
@@ -617,7 +631,7 @@ export function useRecommendationActions() {
             await supabase.from("module_records").delete().in("id", idsToDrop);
           }
         }
-      } catch {}
+      } catch { }
 
       // 3. Retrait optimiste immédiat du cache React Query
       qc.setQueryData<Recommendation[]>(KEY, (old) => {

@@ -15,7 +15,7 @@ import { toast } from "sonner";
 
 export function RoleSwitcher() {
   const role = useDisplayRole();
-  const { signOut, switchRole } = useRole();
+  const { signOut, switchRole, canSwitchRole } = useRole();
   const { lang } = useTranslation();
   const isAr = lang === "ar";
   const navigate = useNavigate();
@@ -50,36 +50,58 @@ export function RoleSwitcher() {
   return (
     <>
       <div className="inline-flex items-center gap-1.5">
-        <button
-          type="button"
-          onClick={() => setOpen(true)}
-          title={isAr ? "تغيير الدور النشط" : "Changer de profil actif"}
-          className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold transition-all shadow-2xs border cursor-pointer ${
-            role === "admin"
-              ? "bg-slate-900 text-white border-slate-700 dark:bg-slate-100 dark:text-slate-900"
-              : role === "ingenieur"
-              ? "bg-purple-600 text-white border-purple-500"
-              : "bg-muted text-foreground border-border hover:bg-muted/80"
-          }`}
-        >
-          {role === "admin" ? (
-            <>
-              <Shield className="h-3.5 w-3.5" />
-              <span>{isAr ? "المدير" : "Admin"}</span>
-            </>
-          ) : role === "ingenieur" ? (
-            <>
-              <FlaskConical className="h-3.5 w-3.5" />
-              <span>{isAr ? "المهندس" : "Ingénieur"}</span>
-            </>
-          ) : (
-            <>
-              <HardHat className="h-3.5 w-3.5" />
-              <span>{isAr ? "المنفذ" : "Exécutant"}</span>
-            </>
-          )}
-          <ChevronDown className="h-3 w-3 opacity-70 ms-0.5" />
-        </button>
+        {canSwitchRole ? (
+          <button
+            type="button"
+            onClick={() => setOpen(true)}
+            title={isAr ? "تغيير الدور النشط" : "Changer de profil actif"}
+            className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold transition-all shadow-2xs border cursor-pointer ${
+              role === "admin"
+                ? "bg-slate-900 text-white border-slate-700 dark:bg-slate-100 dark:text-slate-900"
+                : role === "ingenieur"
+                ? "bg-purple-600 text-white border-purple-500"
+                : "bg-muted text-foreground border-border hover:bg-muted/80"
+            }`}
+          >
+            {role === "admin" ? (
+              <>
+                <Shield className="h-3.5 w-3.5" />
+                <span>{isAr ? "المدير" : "Admin"}</span>
+              </>
+            ) : role === "ingenieur" ? (
+              <>
+                <FlaskConical className="h-3.5 w-3.5" />
+                <span>{isAr ? "المهندس" : "Ingénieur"}</span>
+              </>
+            ) : (
+              <>
+                <HardHat className="h-3.5 w-3.5" />
+                <span>{isAr ? "المنفذ" : "Exécutant"}</span>
+              </>
+            )}
+            <ChevronDown className="h-3 w-3 opacity-70 ms-0.5" />
+          </button>
+        ) : (
+          <span
+            className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold shadow-2xs border ${
+              role === "ingenieur"
+                ? "bg-purple-600 text-white border-purple-500"
+                : "bg-muted text-foreground border-border"
+            }`}
+          >
+            {role === "ingenieur" ? (
+              <>
+                <FlaskConical className="h-3.5 w-3.5" />
+                <span>{isAr ? "المهندس" : "Ingénieur"}</span>
+              </>
+            ) : (
+              <>
+                <HardHat className="h-3.5 w-3.5" />
+                <span>{isAr ? "المنفذ" : "Exécutant"}</span>
+              </>
+            )}
+          </span>
+        )}
 
         <button
           type="button"

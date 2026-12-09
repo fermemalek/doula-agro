@@ -9,6 +9,8 @@ interface AuthCtx {
   session: Session | null;
   userId: string | null;
   role: Role | null;
+  realRole: Role | null;
+  canSwitchRole: boolean;
   loading: boolean;
   isAdmin: boolean;
   isIngenieur: boolean;
@@ -134,6 +136,7 @@ export function clearCachedRoles() {
 export function RoleProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<Session | null>(null);
   const [role, setRole] = useState<Role | null>(() => readCachedRole(null) ?? "executant");
+  const [realRole, setRealRole] = useState<Role | null>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -215,6 +218,7 @@ export function RoleProvider({ children }: { children: ReactNode }) {
 
       const roles = (data ?? []).map((d) => d.role as Role);
       const r = resolveAccountRealRole(opts?.user, roles);
+      setRealRole(r);
 
       setRole(r);
       writeCachedRole(uid, r);
@@ -223,9 +227,11 @@ export function RoleProvider({ children }: { children: ReactNode }) {
       }
     } catch (err: any) {
       console.error("[RoleProvider] fetchRole failed:", err);
+      const inferred = inferFallbackRoleFromUser(opts?.user);
+      setRealRole(inferred);
       const fallback = opts?.forceRefresh
-        ? inferFallbackRoleFromUser(opts?.user)
-        : readCachedRole(uid) ?? inferFallbackRoleFromUser(opts?.user);
+        ? inferred
+        : readCachedRole(uid) ?? inferred;
       setRole(fallback);
       if (opts?.applyDefaultLang) {
         applyDefaultLangForRole(fallback);
@@ -235,7 +241,12 @@ export function RoleProvider({ children }: { children: ReactNode }) {
     }
   }
 
+  const effectiveRealRole = realRole ?? (session?.user ? inferFallbackRoleFromUser(session.user) : null);
+  const canSwitchRole = effectiveRealRole === "admin";
+
   const switchRole = (newRole: Role) => {
+    // Sécurité : seul un vrai compte Administrateur peut prévisualiser un autre rôle
+    if (!canSwitchRole) return;
     setRole(newRole);
     writeCachedRole(session?.user?.id, newRole);
     // RoleSwitcher est un basculement temporaire de session : ne jamais écraser user_roles dans Supabase
@@ -251,9 +262,10 @@ export function RoleProvider({ children }: { children: ReactNode }) {
     clearCachedRoles();
     setSession(null);
     setRole(null);
+    setRealRole(null);
   };
 
-  const isAdmin = role === "admin" || (session?.user?.email?.toLowerCase().includes("fermemalek") ?? false);
+  const isAdmin = canSwitchRole && role === "admin";
   const isIngenieur = role === "ingenieur";
 
   return (
@@ -262,6 +274,8 @@ export function RoleProvider({ children }: { children: ReactNode }) {
         session,
         userId: session?.user.id ?? null,
         role,
+        realRole: effectiveRealRole,
+        canSwitchRole,
         loading,
         isAdmin,
         isIngenieur,

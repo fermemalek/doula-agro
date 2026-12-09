@@ -302,6 +302,69 @@ export function checkDARCompliance(
 }
 
 /**
+ * 1 bis. Vérification DAR date par passage (utilisable dès le formulaire avant envoi ET à la validation)
+ */
+export function checkPhytoPassagesDARCompliance(
+  passages: Array<{
+    date: string;
+    label?: string;
+    products: Array<{ product?: string; name?: string; dar?: string }>;
+  }>,
+  targetParcels: Parcel[]
+): DARCheckResult {
+  const result: DARCheckResult = {
+    isCompliant: true,
+    warnings: [],
+    blockingErrors: [],
+  };
+
+  if (!Array.isArray(passages) || passages.length === 0 || !Array.isArray(targetParcels) || targetParcels.length === 0) {
+    return result;
+  }
+
+  for (const passage of passages) {
+    const pDateStr = (passage.date || "").slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(pDateStr)) continue;
+    const plannedDate = new Date(`${pDateStr}T00:00:00`);
+    const year = plannedDate.getFullYear();
+
+    for (const parcel of targetParcels) {
+      const harvestDate = getEstimatedHarvestDate(parcel.id, parcel.type, plannedDate);
+      const daysBeforeHarvest = computeDaysBeforeHarvest(parcel.id, plannedDate, undefined, parcel.type);
+      const isOlivier = resolveHarvestSpeciesKey(parcel.id, parcel.type) === "olivier";
+
+      for (const prod of passage.products || []) {
+        const pName = (prod.product || prod.name || "").trim();
+        if (!pName) continue;
+
+        const explicitDarMatch = String(prod.dar || "").match(/(\d+)/);
+        let darDays = explicitDarMatch ? parseInt(explicitDarMatch[1], 10) : getProductDAR(pName);
+        const codeGroup = getIracFracCode(pName).toUpperCase();
+        const isOliveOilLipophile = isOlivier && codeGroup.includes("3A");
+        if (isOliveOilLipophile && darDays < 28) {
+          darDays = 28;
+        }
+
+        if (daysBeforeHarvest >= 0 && darDays > daysBeforeHarvest) {
+          result.isCompliant = false;
+          const passageTag = passage.label ? ` (${passage.label} · ${pDateStr})` : ` (${pDateStr})`;
+          const msg = isOliveOilLipophile
+            ? `[DAR HUILE D'OLIVE BLOQUANT]${passageTag} Sur ${parcel.name} : "${pName}" (IRAC 3A lipophile) exige un DAR de 28 j, récolte estimée (${harvestDate.toISOString().slice(0, 10)}) dans ${daysBeforeHarvest} j.`
+            : `[DAR BLOQUANT]${passageTag} Sur ${parcel.name} : "${pName}" (DAR ${darDays} j) dépasse les ${daysBeforeHarvest} j restants avant récolte (${harvestDate.toISOString().slice(0, 10)}).`;
+          result.blockingErrors.push(msg);
+        } else if (daysBeforeHarvest >= 0 && daysBeforeHarvest - darDays <= 7) {
+          result.warnings.push(
+            `[ATTENTION DAR] (${pDateStr}) Sur ${parcel.name} : "${pName}" fin de DAR à ${daysBeforeHarvest - darDays} j de la récolte (${harvestDate.toISOString().slice(0, 10)}).`
+          );
+        }
+      }
+    }
+  }
+
+  return result;
+}
+
+/**
  * 2. Vérification de la rotation des matières actives (FRAC / IRAC)
  */
 export function checkFRACIRACRotation(

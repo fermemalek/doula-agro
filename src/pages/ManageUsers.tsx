@@ -1,4 +1,6 @@
 import { useNavigate } from "@/lib/router-compat";
+import { Navigate } from "react-router-dom";
+import { useDisplayRole } from "@/lib/display-role";
 import { useEffect, useState } from "react";
 import { createClient } from "@supabase/supabase-js";
 import { supabase } from "@/integrations/supabase/client";
@@ -65,6 +67,14 @@ interface UserItem {
 }
 
 export default function ManageUsers() {
+  const displayRole = useDisplayRole();
+  if (displayRole !== "admin") {
+    return <Navigate to="/" replace />;
+  }
+  return <ManageUsersContent />;
+}
+
+function ManageUsersContent() {
   const navigate = useNavigate();
   const { session, loading } = useRole();
   const { lang } = useTranslation();
