@@ -146,13 +146,13 @@ VALUES ('Fournisseur Test', 'Score 250 EC', 12500, '00000000-0000-4000-8000-0000
 log "  -> PASS : Admin peut insérer dans supplier_purchases."
 
 # 3b. Ingénieur lit supplier_purchases -> doit voir 0 ligne financière
-ING_PURCHASES=$(psql -tAc "
+ING_PURCHASES=$(psql -q -tAc "
 BEGIN;
 SET LOCAL ROLE authenticated;
 SET LOCAL request.jwt.claim.sub = '00000000-0000-4000-8000-000000000002';
 SELECT COUNT(*) FROM public.supplier_purchases;
 COMMIT;
-" | tail -n 1 | tr -d '[:space:]')
+" | grep -E '^[0-9]+$' | head -n 1)
 if [ "$ING_PURCHASES" != "0" ]; then
   log "  -> FAIL : Ingénieur a vu $ING_PURCHASES achat(s) financier(s) !"
   exit 1
@@ -225,7 +225,7 @@ UPDATE public.recommendations SET status = 'acceptee' WHERE id = '$RECO_ID';
 COMMIT;
 " >/dev/null
 
-ING_UPDATED=$(psql -tAc "
+ING_UPDATED=$(psql -q -tAc "
 BEGIN;
 SET LOCAL ROLE authenticated;
 SET LOCAL request.jwt.claim.sub = '00000000-0000-4000-8000-000000000002';
@@ -234,7 +234,7 @@ WITH u AS (
 )
 SELECT COUNT(*) FROM u;
 COMMIT;
-" | tail -n 1 | tr -d '[:space:]')
+" | grep -E '^[0-9]+$' | head -n 1)
 if [ "$ING_UPDATED" != "0" ]; then
   log "  -> FAIL : Ingénieur a pu modifier une recommandation déjà acceptée ($ING_UPDATED ligne) !"
   exit 1
