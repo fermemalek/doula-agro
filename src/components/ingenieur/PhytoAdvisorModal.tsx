@@ -544,7 +544,13 @@ export function PhytoAdvisorModal({
           activeIngredientId: matchIng.id,
           codeGroup: matchIng.codeGroup,
           multiCodes: matchIng.multiCodes,
-          status: 'executed',
+          status: rec.status
+            ? String(rec.status)
+            : rAny.executed_at || rAny.executedAt
+              ? 'executed'
+              : rAny.scheduled_at
+                ? 'planifie'
+                : 'executed',
         });
       }
     }
@@ -1582,13 +1588,13 @@ export function PhytoAdvisorModal({
                                         </div>
 
                                         {darCheck.blocked && (
-                          <div className="p-2 rounded-xl bg-red-50 dark:bg-red-950/30 border border-red-400 text-red-800 dark:text-red-200 flex items-start gap-1.5 text-[10px] font-bold leading-snug">
-                            <XCircle className="h-3.5 w-3.5 shrink-0 mt-0.5 text-red-600" />
-                            <span>⛔ {darCheck.reason}</span>
-                          </div>
-                        )}
+                                          <div className="p-2 rounded-xl bg-red-50 dark:bg-red-950/30 border border-red-400 text-red-800 dark:text-red-200 flex items-start gap-1.5 text-[10px] font-bold leading-snug">
+                                            <XCircle className="h-3.5 w-3.5 shrink-0 mt-0.5 text-red-600" />
+                                            <span>⛔ {darCheck.reason}</span>
+                                          </div>
+                                        )}
 
-                        {stageCheck.blocked && (
+                                        {stageCheck.blocked && (
                                           <p className="text-[10px] font-bold text-destructive flex items-start gap-1 leading-tight">
                                             <AlertTriangle className="h-3 w-3 shrink-0 mt-0.5" />
                                             <span className="break-words">
@@ -1714,11 +1720,10 @@ export function PhytoAdvisorModal({
                           key={u.id}
                           type="button"
                           onClick={() => setCalcUnit(u.id)}
-                          className={`py-2 px-2 rounded-lg border text-xs font-bold transition ${
-                            calcUnit === u.id
-                              ? 'bg-primary text-primary-foreground border-primary'
-                              : 'bg-background hover:bg-muted'
-                          }`}
+                          className={`py-2 px-2 rounded-lg border text-xs font-bold transition ${calcUnit === u.id
+                            ? 'bg-primary text-primary-foreground border-primary'
+                            : 'bg-background hover:bg-muted'
+                            }`}
                         >
                           {u.label}
                         </button>
@@ -1899,11 +1904,10 @@ export function PhytoAdvisorModal({
                     return (
                       <div
                         key={`${prod.name}-${idx}`}
-                        className={`p-3.5 rounded-2xl border transition-all space-y-2 shadow-xs ${
-                          darCheck.blocked || stageCheck.blocked
-                            ? 'bg-destructive/[0.04] border-destructive/40 opacity-90'
-                            : 'bg-card hover:border-primary/50'
-                        }`}
+                        className={`p-3.5 rounded-2xl border transition-all space-y-2 shadow-xs ${darCheck.blocked || stageCheck.blocked
+                          ? 'bg-destructive/[0.04] border-destructive/40 opacity-90'
+                          : 'bg-card hover:border-primary/50'
+                          }`}
                       >
                         <div className="flex items-start justify-between gap-2">
                           <div className="min-w-0">

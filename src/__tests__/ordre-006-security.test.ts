@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { evaluateOpenMeteoSprayStatus } from "@/pages/Meteo";
 import { sanitizeHourlyChillSeries } from "@/components/meteo/ChillHoursComparator";
-import { evaluatePhytoTemporalConflicts, PhytosanitaryEngine, checkCommercialProductDar } from "@/lib/phyto/engine";
+import { evaluatePhytoTemporalConflicts, PhytosanitaryEngine, checkCommercialProductDar, classifyPhytoLifecycleStatus, isExecutedStatusOnly } from "@/lib/phyto/engine";
 import { evaluateWeatherFreshness } from "@/lib/weather-forecast";
 import { ACTIVE_INGREDIENTS_DATABASE, PEST_TARGETS_DATABASE } from "@/lib/phyto/database";
 import { checkPhytoPassagesDARCompliance } from "@/lib/safety-checks";
@@ -395,5 +395,39 @@ describe("ORDRE MAESTRO 006-B — Contre-revue Bilal (Cloisonnement brouillons, 
     expect(evaluateWeatherFreshness("2026-12-09T11:30:00Z", now).status).toBe("fresh");
     expect(evaluateWeatherFreshness("2026-12-09T07:00:00Z", now).status).toBe("stale");
     expect(evaluateWeatherFreshness(null, now).status).toBe("unknown");
+  });
+
+  it("Ordre 006-E : un passage planifié n'est JAMAIS comptabilisé comme exécuté (classification, rotation et quotas)", () => {
+    expect(isExecutedStatusOnly("planifie")).toBe(false);
+    expect(isExecutedStatusOnly("planifié")).toBe(false);
+    expect(isExecutedStatusOnly("acceptee")).toBe(false);
+    expect(isExecutedStatusOnly("executed")).toBe(true);
+    expect(isExecutedStatusOnly("fait")).toBe(true);
+
+    expect(classifyPhytoLifecycleStatus("planifie")).toBe("planned_reserved");
+    expect(classifyPhytoLifecycleStatus("acceptee")).toBe("planned_reserved");
+    expect(classifyPhytoLifecycleStatus("envoyee")).toBe("pending");
+    expect(classifyPhytoLifecycleStatus("executed")).toBe("executed");
+    expect(classifyPhytoLifecycleStatus(undefined, { hasScheduledAt: true, hasExecutedAt: false })).toBe("planned_reserved");
+
+    // Un enregistrement modulePhytoRecords au statut 'planifie' doit être classé 'reserved' (jamais 'executed')
+    const conflicts = evaluatePhytoTemporalConflicts({
+      proposedProducts: [{ product: "Score", date: "2026-04-10" }],
+      targetCropGroups: ["pommiers"],
+      allRecommendations: [],
+      modulePhytoRecords: [
+        {
+          id: "mod-plan-1",
+          parcelId: "P7",
+          date: "2026-04-05",
+          status: "planifie",
+          products: [{ product: "Score" }],
+        },
+      ],
+      lang: "fr",
+    });
+    expect(conflicts.length).toBeGreaterThan(0);
+    expect(conflicts[0].conflictCategory).toBe("reserved");
+    expect(conflicts[0].conflictStatus).toBe("planifie");
   });
 });

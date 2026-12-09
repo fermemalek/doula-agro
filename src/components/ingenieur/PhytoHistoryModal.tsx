@@ -19,7 +19,7 @@ import { useParcels } from "@/lib/parcel-store";
 import { useRole } from "@/lib/role";
 import { toast } from "sonner";
 import { useTranslation } from "@/lib/i18n";
-import { getAgriculturalSeason, isExecutedOrAcceptedStatus } from "@/lib/phyto/engine";
+import { getAgriculturalSeason, isExecutedOrAcceptedStatus, classifyPhytoLifecycleStatus, type PhytoLifecycleBucket } from "@/lib/phyto/engine";
 import { formatDateFR } from "@/lib/format";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
@@ -94,6 +94,7 @@ export interface PhytoHistoryEntry {
   cropKey: "all" | "olivier" | "pommier" | "nectarine";
   cropLabel: string;
   status: string;
+  lifecycleBucket: PhytoLifecycleBucket;
   isPending: boolean;
 }
 
@@ -361,6 +362,7 @@ export function PhytoHistoryModal({
         if (seen.has(rawKey)) continue;
         seen.add(rawKey);
 
+        const recoBucket = classifyPhytoLifecycleStatus(r.status);
         list.push({
           id: entryId,
           rawKey,
@@ -379,9 +381,13 @@ export function PhytoHistoryModal({
           volume: p.volume || "1000",
           cropKey,
           cropLabel,
-          status: isPending
-            ? (isAr ? "قيد الانتظار (موصى به)" : "En attente (Recommandé)")
-            : (isAr ? "منفذ / مقبول" : "Exécuté / Accepté"),
+          status:
+            recoBucket === "pending"
+              ? (isAr ? "قيد الانتظار (موصى به)" : "En attente (Recommandé)")
+              : recoBucket === "executed"
+                ? (isAr ? "منفّذ" : "Exécuté")
+                : (isAr ? "مخطط / مقبول (محجوز)" : "Planifié / Accepté (Réservé)"),
+          lifecycleBucket: recoBucket,
           isPending,
         });
       }
@@ -440,6 +446,10 @@ export function PhytoHistoryModal({
 
         seen.add(rawKey);
 
+        const modBucket = classifyPhytoLifecycleStatus(p.status, {
+          hasExecutedAt: Boolean(p.executed_at || p.executedAt),
+          hasScheduledAt: Boolean(p.scheduled_at && !p.executed_at && !p.executedAt),
+        });
         list.push({
           id: entryId,
           rawKey,
@@ -458,8 +468,14 @@ export function PhytoHistoryModal({
           volume: prod.volume || "1000",
           cropKey,
           cropLabel,
-          status: isAr ? "منفذ" : "Exécuté",
-          isPending: false,
+          status:
+            modBucket === "executed"
+              ? (isAr ? "منفّذ" : "Exécuté")
+              : modBucket === "pending"
+                ? (isAr ? "قيد الانتظار" : "En attente")
+                : (isAr ? "مخطط / محجوز" : "Planifié / Réservé"),
+          lifecycleBucket: modBucket,
+          isPending: modBucket === "pending",
         });
       }
     }
@@ -519,7 +535,8 @@ export function PhytoHistoryModal({
         volume: "1000",
         cropKey,
         cropLabel: parcelObj?.name || (cropKey === "nectarine" ? "Nectarine" : cropKey === "pommier" ? "Pommier" : cropKey === "olivier" ? "Olivier" : "Ferme"),
-        status: isAr ? "منفذ" : "Exécuté",
+        status: isAr ? "منفّذ" : "Exécuté",
+        lifecycleBucket: "executed",
         isPending: false,
       });
     }
@@ -821,9 +838,9 @@ export function PhytoHistoryModal({
                   (selectedCrop === "all" || it.cropKey === selectedCrop) &&
                   (selectedSeason === "all" || it.season === selectedSeason)
               );
-              const executedCount = seasonScope.filter((it) => it.sourceType === "module" || it.sourceType === "execution").length;
-              const acceptedCount = seasonScope.filter((it) => it.sourceType === "reco" && !it.isPending).length;
-              const pendingCount = seasonScope.filter((it) => it.isPending).length;
+              const executedCount = seasonScope.filter((it) => it.lifecycleBucket === "executed").length;
+              const acceptedCount = seasonScope.filter((it) => it.lifecycleBucket === "planned_reserved").length;
+              const pendingCount = seasonScope.filter((it) => it.lifecycleBucket === "pending").length;
               return (
                 <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-bold">
                   <span className="rounded-full border border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 px-2 py-0.5">

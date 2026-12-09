@@ -362,46 +362,70 @@ export interface SprayApplicationRecord {
   status?: string; // Ex: 'executed' | 'accepted' | 'acceptee' | 'transferee' | 'envoyee' | 'pending' | 'rejetee'
 }
 
+export type PhytoLifecycleBucket = 'executed' | 'planned_reserved' | 'pending' | 'rejected';
+
 /**
- * Vérifie qu'un traitement est réellement exécuté ou accepté (jamais "pending" / "envoyee" / "rejetee").
- * Utilisé pour la rotation anti-résistance (45 j), le quota saisonnier et l'historique phyto.
+ * Retourne true UNIQUEMENT si le statut correspond à une exécution terrain confirmée
+ * (jamais pour 'planifie', 'acceptee', 'transferee', 'envoyee' ou 'pending').
+ */
+export function isExecutedStatusOnly(status?: string | null): boolean {
+  const s = normalizePhytoStr(status || '');
+  return ['executed', 'execute', 'executee', 'done', 'fait', 'termine', 'terminee', 'realise', 'realisee'].includes(s);
+}
+
+/**
+ * Classifie de manière unique et cohérente le cycle de vie d'un passage phytosanitaire
+ * (Guide, Historique, Quotas et Moteur de rotation).
+ */
+export function classifyPhytoLifecycleStatus(
+  status?: string | null,
+  opts?: { hasExecutedAt?: boolean; hasScheduledAt?: boolean }
+): PhytoLifecycleBucket {
+  const s = normalizePhytoStr(status || '');
+  if (['rejetee', 'rejete', 'rejected', 'annulee', 'annule', 'cancelled'].includes(s)) {
+    return 'rejected';
+  }
+  if (['envoyee', 'envoye', 'pending', 'en_attente', 'en attente', 'brouillon'].includes(s)) {
+    return 'pending';
+  }
+  if (
+    [
+      'planifie',
+      'planifiee',
+      'scheduled',
+      'prevu',
+      'prevue',
+      'acceptee',
+      'accepte',
+      'accepted',
+      'transferee',
+      'transfere',
+      'transferred',
+      'reserved',
+      'reserve',
+      'reservee',
+      'validee',
+      'valide',
+    ].includes(s)
+  ) {
+    return 'planned_reserved';
+  }
+  if (isExecutedStatusOnly(s)) {
+    return 'executed';
+  }
+  if (opts?.hasExecutedAt) return 'executed';
+  if (opts?.hasScheduledAt) return 'planned_reserved';
+  return 'planned_reserved';
+}
+
+/**
+ * Vérifie qu'un traitement est réellement exécuté ou accepté/planifié (jamais "pending" / "envoyee" / "rejetee").
+ * Utilisé pour la rotation anti-résistance (45 j) et la réservation de quota saisonnier.
  */
 export function isExecutedOrAcceptedStatus(status?: string | null): boolean {
   if (!status) return true;
-  const s = status.trim().toLowerCase();
-  if (
-    s === 'envoyee' ||
-    s === 'envoyée' ||
-    s === 'pending' ||
-    s === 'en_attente' ||
-    s === 'en attente' ||
-    s === 'rejetee' ||
-    s === 'rejetée' ||
-    s === 'rejected' ||
-    s === 'annulee' ||
-    s === 'annulée' ||
-    s === 'cancelled'
-  ) {
-    return false;
-  }
-  return (
-    s === 'executed' ||
-    s === 'execute' ||
-    s === 'exécuté' ||
-    s === 'executee' ||
-    s === 'exécutée' ||
-    s === 'accepted' ||
-    s === 'acceptee' ||
-    s === 'acceptée' ||
-    s === 'transferee' ||
-    s === 'transférée' ||
-    s === 'done' ||
-    s === 'fait' ||
-    s === 'termine' ||
-    s === 'terminé' ||
-    s === 'validee' ||
-    s === 'validée'
-  );
+  const bucket = classifyPhytoLifecycleStatus(status);
+  return bucket === 'executed' || bucket === 'planned_reserved';
 }
 
 export interface CompatibilityRule {
@@ -1083,11 +1107,6 @@ export interface PhytoTemporalConflict {
 // jamais un IRAC UN générique (mode d'action inconnu / incertain).
 const MULTISITE_CODE_RE = /\b(FRAC\s*M0?[1-9]|HUILE_MINERALE|ADJUVANT|ATTRACTIF)\b/i;
 
-function isExecutedStatusOnly(status: string | undefined): boolean {
-  const s = normalizePhytoStr(status);
-  return ['executed', 'execute', 'executee', 'done', 'fait', 'termine', 'terminee'].includes(s);
-}
-
 export interface QuotaBreakdown {
   executedCount: number;
   reservedCount: number;
@@ -1259,22 +1278,41 @@ export function evaluatePhytoTemporalConflicts(params: {
 
   for (const rec of modulePhytoRecords || []) {
     if (!rec) continue;
-    if (rec.reco_id && (handledRecoIds.has(rec.reco_id) || (excludeRecoId && rec.reco_id === excludeRecoId))) {
+    const recRecoId = rec.reco_id || rec.recoId;
+    if (recRecoId && (handledRecoIds.has(recRecoId) || (excludeRecoId && recRecoId === excludeRecoId))) {
       continue;
     }
     const recTokens = normalizeCropTokens([], [String(rec.parcelId || rec.parcel_id || '')]);
     if (!cropSetsOverlap(targetTokens, recTokens)) continue;
-    const modDate = String(rec.executed_at || rec.executedAt || rec.date || '').slice(0, 10);
+    const modDate = String(rec.executed_at || rec.executedAt || rec.date || rec.scheduled_at || '').slice(0, 10);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(modDate)) continue;
+    const modBucket = classifyPhytoLifecycleStatus(rec.status, {
+      hasExecutedAt: Boolean(rec.executed_at || rec.executedAt),
+      hasScheduledAt: Boolean(rec.scheduled_at || !rec.executed_at && !rec.executedAt && rec.status),
+    });
+    if (modBucket === 'rejected') continue;
+    const resolvedModStatus = rec.status
+      ? String(rec.status)
+      : rec.executed_at || rec.executedAt
+        ? 'executed'
+        : rec.scheduled_at
+          ? 'planifie'
+          : 'executed';
 
-    const list = Array.isArray(rec.products) ? rec.products : [];
+    const list = Array.isArray(rec.products)
+      ? rec.products
+      : Array.isArray(rec.data?.products)
+        ? rec.data.products
+        : rec.product || rec.product_name
+          ? [{ product: rec.product || rec.product_name }]
+          : [];
     for (const p of list) {
       const pName = String(p?.product || p?.name || '').trim();
       if (!pName) continue;
       existingApps.push({
         productName: pName,
         date: modDate,
-        status: String(rec.status || 'executed'),
+        status: resolvedModStatus,
         activeTokens: extractActiveTokens(pName),
         codes: extractResistanceCodes(pName),
       });
