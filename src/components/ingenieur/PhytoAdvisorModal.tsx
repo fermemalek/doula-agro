@@ -162,7 +162,8 @@ export function PhytoAdvisorModal({
   const [galleryPest, setGalleryPest] = useState<PestTarget | null>(null);
 
   const isLeaflessStage =
-    selectedStage === 'dormance' || selectedStage === 'chute_feuilles' || selectedStage === 'post_recolte_chute_feuilles';
+    currentCrop !== 'olive' &&
+    (selectedStage === 'dormance' || selectedStage === 'chute_feuilles' || selectedStage === 'post_recolte_chute_feuilles');
 
   // Arbre de décision agronomique : Contact vs Systémique vs Translaminaire
   const [isRainExpectedSoon, setIsRainExpectedSoon] = useState<boolean>(false);
@@ -289,10 +290,10 @@ export function PhytoAdvisorModal({
     }, 0);
   }, [estimatedSprayVolumeL, activeSpeciesList]);
 
-  // État du calculateur de cuve
+  // État du calculateur de cuve (4 unités effectives : g, kg, mL/cc, L)
   const [tankVolume, setTankVolume] = useState<number>(1000);
   const [calcDose100L, setCalcDose100L] = useState<number>(40);
-  const [calcUnit, setCalcUnit] = useState<'g' | 'cc'>('cc');
+  const [calcUnit, setCalcUnit] = useState<'g' | 'kg' | 'cc' | 'L'>('cc');
 
   // Recherche, filtre espèce (multi / all / pommier / nectarinier / olivier) et masquage des produits bloqués (Onglet 3)
   const [catalogSearch, setCatalogSearch] = useState('');
@@ -632,8 +633,9 @@ export function PhytoAdvisorModal({
     });
   }, [tankVolume, calcDose100L, calcUnit]);
 
-  // Filtrage du catalogue officiel (165 spécialités PHYTO_DATABASE) par espèce (ou INTERSECTION multi-espèces), recherche & blocage stade
+  // Filtrage du catalogue officiel (165 spécialités PHYTO_DATABASE) par espèce, recherche, blocage stade & DAR
   const filteredCatalog = useMemo(() => {
+    const isOliveCatalog = currentCrop === 'olive' || (isMultiSpecies && activeSpeciesList.includes('olivier'));
     return PHYTO_DATABASE
       .map((prod) => ({
         prod,
@@ -641,6 +643,7 @@ export function PhytoAdvisorModal({
           isMultiSpecies && catalogCropFilter === 'multi'
             ? checkMultiSpeciesProductStage(prod, speciesStages)
             : checkProductBlockedForGrowthStage(prod, selectedStage),
+        darCheck: checkCommercialProductDar(prod.dar, prod.codeGroup, daysBeforeHarvest, isOliveCatalog),
       }))
       .filter(({ prod, stageCheck }) => {
         if (hideBlockedInCatalog && stageCheck.blocked) return false;
@@ -1035,8 +1038,18 @@ export function PhytoAdvisorModal({
                             <strong className="text-foreground">{isAr ? "الأعراض والتشخيص : " : "Symptômes & Diagnostic : "}</strong>
                             {isAr ? activePest.descriptionAr : activePest.descriptionFr}
                           </p>
-                          <p className="text-[10px] text-emerald-700 dark:text-emerald-400 font-mono mt-0.5">
-                            {activePest.nameScientific}
+                          <p className="text-[10px] text-emerald-700 dark:text-emerald-400 font-mono mt-0.5 flex flex-wrap items-center gap-2">
+                            <span>{activePest.nameScientific}</span>
+                            {activePest.nameScientific && (
+                              <a
+                                href={`https://gd.eppo.int/search?k=${encodeURIComponent(activePest.nameScientific)}`}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 font-sans font-bold text-sky-700 dark:text-sky-300 underline hover:opacity-80"
+                              >
+                                🔗 {isAr ? "معرض OEPP / EPPO" : "Galerie OEPP / EPPO"}
+                              </a>
+                            )}
                           </p>
                         </div>
                       </div>
@@ -1085,11 +1098,10 @@ export function PhytoAdvisorModal({
                                 prev.includes(obs.id) ? prev.filter((x) => x !== obs.id) : [...prev, obs.id]
                               )
                             }
-                            className={`px-2 py-1 rounded-lg border text-[10px] font-bold transition ${
-                              checked
-                                ? 'bg-amber-500/15 border-amber-500 text-amber-800 dark:text-amber-200'
-                                : 'bg-background border-input text-muted-foreground hover:bg-muted'
-                            }`}
+                            className={`px-2 py-1 rounded-lg border text-[10px] font-bold transition ${checked
+                              ? 'bg-amber-500/15 border-amber-500 text-amber-800 dark:text-amber-200'
+                              : 'bg-background border-input text-muted-foreground hover:bg-muted'
+                              }`}
                           >
                             {checked ? '✓ ' : '+ '}
                             {isAr ? obs.ar : obs.fr}
@@ -1216,13 +1228,12 @@ export function PhytoAdvisorModal({
                         onClick={() => {
                           if (!isLeaflessStage) setIsRapidShootsGrowth(!isRapidShootsGrowth);
                         }}
-                        className={`p-2.5 rounded-xl border text-left transition-all flex items-start gap-2.5 ${
-                          isLeaflessStage
-                            ? 'bg-muted/40 border-input text-muted-foreground opacity-50 cursor-not-allowed'
-                            : isRapidShootsGrowth
-                              ? 'bg-emerald-500/15 border-emerald-500 text-emerald-900 dark:text-emerald-200 ring-1 ring-emerald-500'
-                              : 'bg-background border-input hover:bg-muted/50 text-muted-foreground'
-                        }`}
+                        className={`p-2.5 rounded-xl border text-left transition-all flex items-start gap-2.5 ${isLeaflessStage
+                          ? 'bg-muted/40 border-input text-muted-foreground opacity-50 cursor-not-allowed'
+                          : isRapidShootsGrowth
+                            ? 'bg-emerald-500/15 border-emerald-500 text-emerald-900 dark:text-emerald-200 ring-1 ring-emerald-500'
+                            : 'bg-background border-input hover:bg-muted/50 text-muted-foreground'
+                          }`}
                       >
                         <Layers className={`h-4 w-4 shrink-0 mt-0.5 ${isRapidShootsGrowth && !isLeaflessStage ? 'text-emerald-600' : 'text-muted-foreground'}`} />
                         <div className="min-w-0">
@@ -1239,11 +1250,10 @@ export function PhytoAdvisorModal({
 
                       {/* Bascule 4 : Cueillette imminente (DAR toujours actif par date de passage) */}
                       <div
-                        className={`p-2.5 rounded-xl border text-left transition-all flex flex-col gap-1.5 ${
-                          daysBeforeHarvest < 15
-                            ? 'bg-amber-500/15 border-amber-500 text-amber-900 dark:text-amber-200 ring-1 ring-amber-500'
-                            : 'bg-background border-input text-muted-foreground'
-                        }`}
+                        className={`p-2.5 rounded-xl border text-left transition-all flex flex-col gap-1.5 ${daysBeforeHarvest < 15
+                          ? 'bg-amber-500/15 border-amber-500 text-amber-900 dark:text-amber-200 ring-1 ring-amber-500'
+                          : 'bg-background border-input text-muted-foreground'
+                          }`}
                       >
                         <div className="flex items-start gap-2">
                           <Clock className={`h-4 w-4 shrink-0 mt-0.5 ${daysBeforeHarvest < 15 ? 'text-amber-600' : 'text-muted-foreground'}`} />
@@ -1521,15 +1531,14 @@ export function PhytoAdvisorModal({
                                           }
                                           onOpenChange(false);
                                         }}
-                                        className={`w-full min-w-0 text-start rounded-xl border p-2.5 transition space-y-1.5 ${
-                                          isProdBlocked
-                                            ? 'bg-red-50 dark:bg-red-950/30 border-red-400 opacity-70 cursor-not-allowed'
-                                            : stageCheck.blocked
-                                              ? 'bg-destructive/5 border-destructive/30 hover:border-destructive/60 cursor-pointer'
-                                              : inStock
-                                                ? 'bg-emerald-500/10 border-emerald-500/40 hover:border-emerald-600 shadow-xs cursor-pointer'
-                                                : 'bg-card border-input hover:border-primary/60 cursor-pointer'
-                                        }`}
+                                        className={`w-full min-w-0 text-start rounded-xl border p-2.5 transition space-y-1.5 ${isProdBlocked
+                                          ? 'bg-red-50 dark:bg-red-950/30 border-red-400 opacity-70 cursor-not-allowed'
+                                          : stageCheck.blocked
+                                            ? 'bg-destructive/5 border-destructive/30 hover:border-destructive/60 cursor-pointer'
+                                            : inStock
+                                              ? 'bg-emerald-500/10 border-emerald-500/40 hover:border-emerald-600 shadow-xs cursor-pointer'
+                                              : 'bg-card border-input hover:border-primary/60 cursor-pointer'
+                                          }`}
                                       >
                                         <div className="flex flex-wrap items-center justify-between gap-1.5 min-w-0">
                                           <span className="font-black text-xs text-foreground break-words">
@@ -1572,7 +1581,14 @@ export function PhytoAdvisorModal({
                                           </span>
                                         </div>
 
-                                        {stageCheck.blocked && (
+                                        {darCheck.blocked && (
+                          <div className="p-2 rounded-xl bg-red-50 dark:bg-red-950/30 border border-red-400 text-red-800 dark:text-red-200 flex items-start gap-1.5 text-[10px] font-bold leading-snug">
+                            <XCircle className="h-3.5 w-3.5 shrink-0 mt-0.5 text-red-600" />
+                            <span>⛔ {darCheck.reason}</span>
+                          </div>
+                        )}
+
+                        {stageCheck.blocked && (
                                           <p className="text-[10px] font-bold text-destructive flex items-start gap-1 leading-tight">
                                             <AlertTriangle className="h-3 w-3 shrink-0 mt-0.5" />
                                             <span className="break-words">
@@ -1685,21 +1701,28 @@ export function PhytoAdvisorModal({
                     <span className="font-bold text-xs text-muted-foreground block mb-1">
                       {isAr ? "الوحدة" : "Unité"}
                     </span>
-                    <div className="flex gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => setCalcUnit('cc')}
-                        className={`flex-1 py-2 rounded-lg border text-xs font-bold transition ${calcUnit === 'cc' ? 'bg-primary text-primary-foreground border-primary' : 'bg-background hover:bg-muted'}`}
-                      >
-                        cc / mL (Liquide)
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setCalcUnit('g')}
-                        className={`flex-1 py-2 rounded-lg border text-xs font-bold transition ${calcUnit === 'g' ? 'bg-primary text-primary-foreground border-primary' : 'bg-background hover:bg-muted'}`}
-                      >
-                        g (Poudre / Granulés)
-                      </button>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                      {(
+                        [
+                          { id: 'cc', label: 'mL (cc)' },
+                          { id: 'L', label: 'L' },
+                          { id: 'g', label: 'g' },
+                          { id: 'kg', label: 'kg' },
+                        ] as const
+                      ).map((u) => (
+                        <button
+                          key={u.id}
+                          type="button"
+                          onClick={() => setCalcUnit(u.id)}
+                          className={`py-2 px-2 rounded-lg border text-xs font-bold transition ${
+                            calcUnit === u.id
+                              ? 'bg-primary text-primary-foreground border-primary'
+                              : 'bg-background hover:bg-muted'
+                          }`}
+                        >
+                          {u.label}
+                        </button>
+                      ))}
                     </div>
                   </label>
                 </div>
@@ -1871,15 +1894,16 @@ export function PhytoAdvisorModal({
                 </div>
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                  {filteredCatalog.map(({ prod, stageCheck }, idx) => {
+                  {filteredCatalog.map(({ prod, stageCheck, darCheck }, idx) => {
                     const isValidated = prod.validationStatus === 'validated';
                     return (
                       <div
                         key={`${prod.name}-${idx}`}
-                        className={`p-3.5 rounded-2xl border transition-all space-y-2 shadow-xs ${stageCheck.blocked
-                          ? 'bg-destructive/[0.04] border-destructive/40 opacity-90'
-                          : 'bg-card hover:border-primary/50'
-                          }`}
+                        className={`p-3.5 rounded-2xl border transition-all space-y-2 shadow-xs ${
+                          darCheck.blocked || stageCheck.blocked
+                            ? 'bg-destructive/[0.04] border-destructive/40 opacity-90'
+                            : 'bg-card hover:border-primary/50'
+                        }`}
                       >
                         <div className="flex items-start justify-between gap-2">
                           <div className="min-w-0">
@@ -1934,6 +1958,13 @@ export function PhytoAdvisorModal({
                         <p className="text-[10px] text-muted-foreground leading-relaxed">
                           <strong className="text-foreground/80">{isAr ? "الهدف :" : "Cible :"}</strong> {prod.cible}
                         </p>
+
+                        {darCheck.blocked && (
+                          <div className="p-2 rounded-xl bg-red-50 dark:bg-red-950/30 border border-red-400 text-red-800 dark:text-red-200 flex items-start gap-1.5 text-[10px] font-bold leading-snug">
+                            <XCircle className="h-3.5 w-3.5 shrink-0 mt-0.5 text-red-600" />
+                            <span>⛔ {darCheck.reason}</span>
+                          </div>
+                        )}
 
                         {stageCheck.blocked && (
                           <div className="p-2 rounded-xl bg-destructive/10 border border-destructive/30 text-destructive flex items-start gap-1.5 text-[10px] font-bold leading-snug">

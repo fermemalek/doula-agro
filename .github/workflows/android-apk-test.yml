@@ -9,6 +9,52 @@ permissions:
   contents: read
 
 jobs:
+  pg-rls-concurrency-proof:
+    name: Preuve PostgreSQL 15 éphémère (RLS 3 rôles + Concurrence quota)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:15
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: doula_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - name: Checkout branche de test
+        uses: actions/checkout@v4
+
+      - name: Garde de branche (refus strict sur main)
+        run: |
+          if [ "${GITHUB_REF_NAME}" = "main" ]; then
+            echo "ERREUR: ce workflow de test ne doit jamais s'exécuter sur main."
+            exit 1
+          fi
+
+      - name: Installer client psql
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client
+
+      - name: Exécuter la preuve SQL RLS 3 rôles & concurrence transactionnelle
+        run: |
+          sed -i 's/\r$//' scripts/run-pg-rls-concurrency-tests.sh
+          chmod +x scripts/run-pg-rls-concurrency-tests.sh
+          ./scripts/run-pg-rls-concurrency-tests.sh
+
+      - name: Upload preuve PostgreSQL (Artifact uniquement)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: doula-agro-ordre006-pg-rls-proof
+          path: PG_RLS_CONCURRENCY_PROOF.txt
+          retention-days: 14
+
   build-test-apk:
     name: Vérification & Build APK de test isolé (sans Release / sans Prod)
     runs-on: ubuntu-latest

@@ -165,12 +165,15 @@ export function RecommendationForm({
     setDuplicateMode(isDuplicate);
   }, [isDuplicate, open]);
 
-  const getLiveStock = (prodName: string): number => {
-    if (!prodName) return 0;
-    return suppliers
-      .filter((p) => matchProductName(p.productName, prodName))
-      .reduce((sum, p) => sum + Math.max(0, p.quantity - (p.consumed || 0)), 0);
+  const getLiveStockStatus = (prodName: string): { status: "known" | "unknown"; qty: number } => {
+    if (!prodName) return { status: "unknown", qty: 0 };
+    const matched = suppliers.filter((p) => matchProductName(p.productName, prodName));
+    if (matched.length === 0) return { status: "unknown", qty: 0 };
+    const qty = matched.reduce((sum, p) => sum + Math.max(0, p.quantity - (p.consumed || 0)), 0);
+    return { status: "known", qty };
   };
+
+  const getLiveStock = (prodName: string): number => getLiveStockStatus(prodName).qty;
 
   const foliarProducts = useMemo(() => {
     return products.filter((p) =>
@@ -2281,7 +2284,11 @@ export function RecommendationForm({
                                     const iracFrac = getIracFracCode(p.product);
                                     const isFrac = iracFrac.includes("FRAC");
                                     const isMultiSite = iracFrac.includes("M0") || iracFrac.includes("M") || iracFrac.includes("M01") || iracFrac.includes("M04") || iracFrac.includes("M09");
-                                    const stock = getLiveStock(p.product);
+                                    const stockInfo = getLiveStockStatus(p.product);
+                                    const matchedProdStore = products.find((pr) => matchProductName(pr.name, p.product));
+                                    const isPowderOrGranule = /\b(wg|wp|sg|sp|df|wdg|poudre|granul|soufre|cuivre|bouillie)\b/i.test(p.product);
+                                    const stockUnit =
+                                      matchedProdStore?.unit === "kg" || isPowderOrGranule ? "kg" : "L";
                                     return (
                                       <div className="space-y-1.5 pt-0.5">
                                         <div className="flex flex-wrap items-center gap-1.5">
@@ -2308,10 +2315,26 @@ export function RecommendationForm({
                                             </span>
                                           )}
                                         </div>
-                                        <span className={`text-[10px] block font-semibold ${stock > 0 ? "text-emerald-600" : "text-amber-600"}`}>
-                                          {stock > 0
-                                            ? `📦 Stock dispo : ${stock.toFixed(1)} L`
-                                            : `⚠️ Rupture (0 L) — Achat requis`}
+                                        <span
+                                          className={`text-[10px] block font-semibold ${
+                                            stockInfo.status === "unknown"
+                                              ? "text-muted-foreground"
+                                              : stockInfo.qty > 0
+                                                ? "text-emerald-600"
+                                                : "text-amber-600"
+                                          }`}
+                                        >
+                                          {stockInfo.status === "unknown"
+                                            ? isAr
+                                              ? `ℹ️ المخزون غير مُدرج في السجل (${stockUnit})`
+                                              : `ℹ️ Stock inconnu (non renseigné — ${stockUnit})`
+                                            : stockInfo.qty > 0
+                                              ? isAr
+                                                ? `📦 المخزون المتاح : ${stockInfo.qty.toFixed(1)} ${stockUnit}`
+                                                : `📦 Stock dispo : ${stockInfo.qty.toFixed(1)} ${stockUnit}`
+                                              : isAr
+                                                ? `⚠️ المخزون نافد (0 ${stockUnit}) — يتطلب شراء`
+                                                : `⚠️ Stock nul (0 ${stockUnit}) — Achat requis`}
                                         </span>
                                       </div>
                                     );
