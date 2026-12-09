@@ -2,15 +2,65 @@
 import { createClient } from '@supabase/supabase-js';
 import type { Database } from './types';
 
+const PROD_PROJECT_REF = "krmvdahejfczrziobesi";
+
+export const IS_ISOLATED_TEST_MODE =
+  (typeof import.meta !== "undefined" && import.meta.env?.VITE_ISOLATED_TEST_MODE === "true") ||
+  (typeof process !== "undefined" && process.env?.VITE_ISOLATED_TEST_MODE === "true");
+
+function createIsolatedBlockFetch(): typeof fetch {
+  return async (input, init) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.includes(PROD_PROJECT_REF)) {
+      throw new Error("[ISOLATED TEST MODE] Connexion vers la base Supabase de production strictement interdite.");
+    }
+    const method = (init?.method || "GET").toUpperCase();
+    return new Response(
+      JSON.stringify({
+        error: "isolated_test_mode",
+        message: `Mode test isolé actif : requête distante bloquée (${method} ${url}) — aucune écriture production.`,
+      }),
+      {
+        status: 403,
+        headers: { "Content-Type": "application/json" },
+      }
+    );
+  };
+}
+
 function createSupabaseClient() {
   // Use import.meta.env for client-side (Vite build-time replacement)
   // Fall back to process.env for SSR (server-side rendering)
-  // Default fallbacks guarantee full operation on GitHub Pages (CI/CD without local .env)
   const DEFAULT_URL = "https://krmvdahejfczrziobesi.supabase.co";
   const DEFAULT_KEY = "sb_publishable_9GTs8V5G33NYHqEQUPoHzA_Nd4xHgRq";
 
-  const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || DEFAULT_URL;
-  const SUPABASE_PUBLISHABLE_KEY = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY || process.env.SUPABASE_PUBLISHABLE_KEY || DEFAULT_KEY;
+  const envUrl = import.meta.env.VITE_SUPABASE_URL || (typeof process !== "undefined" ? process.env.SUPABASE_URL : undefined);
+  const envKey = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY || (typeof process !== "undefined" ? process.env.SUPABASE_PUBLISHABLE_KEY : undefined);
+
+  if (IS_ISOLATED_TEST_MODE) {
+    if (!envUrl || !envKey) {
+      throw new Error(
+        "[ISOLATED TEST MODE] Configuration isolée absente (VITE_SUPABASE_URL / VITE_SUPABASE_PUBLISHABLE_KEY requis)."
+      );
+    }
+    if (envUrl.includes(PROD_PROJECT_REF)) {
+      throw new Error(
+        "[ISOLATED TEST MODE] Refus explicite : VITE_SUPABASE_URL pointe vers la base de production."
+      );
+    }
+    const isLocalInvalidMock = envUrl.includes(".invalid");
+    return createClient<Database>(envUrl, envKey, {
+      auth: {
+        storage: typeof window !== 'undefined' ? localStorage : undefined,
+        persistSession: true,
+        autoRefreshToken: !isLocalInvalidMock,
+      },
+      ...(isLocalInvalidMock ? { global: { fetch: createIsolatedBlockFetch() } } : {}),
+    });
+  }
+
+  const SUPABASE_URL = envUrl || DEFAULT_URL;
+  const SUPABASE_PUBLISHABLE_KEY = envKey || DEFAULT_KEY;
 
   if (!SUPABASE_URL || !SUPABASE_PUBLISHABLE_KEY) {
     const missing = [

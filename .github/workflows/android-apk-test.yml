@@ -1,0 +1,125 @@
+name: Build Android Test APK (Ordre 006 — Isolé, Artifact Uniquement)
+
+on:
+  push:
+    branches:
+      - fix/ingenieur-securisation-ordre-006
+
+permissions:
+  contents: read
+
+jobs:
+  build-test-apk:
+    name: Vérification & Build APK de test isolé (sans Release / sans Prod)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout branche de test
+        uses: actions/checkout@v4
+
+      - name: Garde de branche (refus strict sur main)
+        run: |
+          if [ "${GITHUB_REF_NAME}" = "main" ]; then
+            echo "ERREUR: ce workflow de test ne doit jamais s'exécuter sur main."
+            exit 1
+          fi
+          echo "Branche autorisée : ${GITHUB_REF_NAME}"
+          echo "Commit : ${GITHUB_SHA}"
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Setup Java 21 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: TypeScript typecheck
+        run: npx tsc --noEmit
+
+      - name: Run isolated Vitest suite
+        run: npm test
+
+      - name: Build mobile web assets in strict isolated test mode (ZERO prod writes)
+        env:
+          VITE_ISOLATED_TEST_MODE: "true"
+          VITE_SUPABASE_URL: "https://isolated-test.doula-agro.invalid"
+          VITE_SUPABASE_PUBLISHABLE_KEY: "isolated-test-anon-key-no-prod"
+        run: |
+          if [ "${VITE_ISOLATED_TEST_MODE}" != "true" ]; then
+            echo "ERREUR: VITE_ISOLATED_TEST_MODE doit être à true."
+            exit 1
+          fi
+          if echo "${VITE_SUPABASE_URL}" | grep -q "krmvdahejfczrziobesi"; then
+            echo "ERREUR: URL Supabase de production interdite dans un APK de test isolé."
+            exit 1
+          fi
+          npm run build:mobile
+
+      - name: Sync Capacitor Android project
+        run: npx cap sync android
+
+      - name: Build signed Android Test APK (applicationId com.fermemalek.doulaagro.test)
+        working-directory: android
+        run: |
+          sed -i 's/\r$//' gradlew
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon --stacktrace
+
+      - name: Verify APK signature, distinct applicationId & SHA256
+        run: |
+          set -e
+          APK_SRC="android/app/build/outputs/apk/debug/doula-agro-debug.apk"
+          APK_OUT="doula-agro-ordre006-test.apk"
+          cp "${APK_SRC}" "${APK_OUT}"
+
+          BUILD_TOOLS_DIR=$(ls -d "${ANDROID_HOME}/build-tools/"* | sort -V | tail -n 1)
+          echo "Android build-tools: ${BUILD_TOOLS_DIR}"
+
+          echo "=== 1. Vérification signature APK ==="
+          "${BUILD_TOOLS_DIR}/apksigner" verify --verbose --print-certs "${APK_OUT}" | tee apk-signature.txt
+
+          echo "=== 2. Vérification identifiant application (distinct de la prod) ==="
+          PKG_ID=$("${BUILD_TOOLS_DIR}/aapt2" dump badging "${APK_OUT}" | grep "^package:" | head -n 1)
+          echo "${PKG_ID}" | tee apk-package.txt
+          if ! echo "${PKG_ID}" | grep -q "name='com.fermemalek.doulaagro.test'"; then
+            echo "ERREUR: l'APK de test doit avoir l'identifiant distinct com.fermemalek.doulaagro.test !"
+            exit 1
+          fi
+
+          echo "=== 3. Empreinte SHA256 ==="
+          sha256sum "${APK_OUT}" | tee SHA256SUMS.txt
+
+          {
+            echo "PROVENANCE APK TEST — ORDRE MAESTRO 006 / 006-B"
+            echo "Date UTC       : $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo "Branche        : ${GITHUB_REF_NAME}"
+            echo "Commit         : ${GITHUB_SHA}"
+            echo "Run ID         : ${GITHUB_RUN_ID}"
+            echo "Mode isolation : VITE_ISOLATED_TEST_MODE=true (aucune écriture production)"
+            echo "Package        : ${PKG_ID}"
+            echo "SHA256         : $(cat SHA256SUMS.txt)"
+          } | tee BUILD_PROVENANCE.txt
+
+      - name: Upload Test APK & provenance as Artifact ONLY (no GitHub Release, no latest)
+        uses: actions/upload-artifact@v4
+        with:
+          name: doula-agro-ordre006-test-apk
+          path: |
+            doula-agro-ordre006-test.apk
+            SHA256SUMS.txt
+            BUILD_PROVENANCE.txt
+            apk-signature.txt
+            apk-package.txt
+          retention-days: 14
+          if-no-files-found: error

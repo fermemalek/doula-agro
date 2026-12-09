@@ -35,7 +35,7 @@ import {
   computeBacTheoreticalWaterSummary,
 } from "@/lib/fertigation-safety";
 
-const DRAFT_STORAGE_KEY = "doula_reco_draft_v1";
+const DRAFT_STORAGE_PREFIX = "doula_reco_draft_v1_";
 
 const getPhytoProductDetails = (pName: string, products: any[]) => {
   const staticPhyto = PHYTO_DATABASE.find(x => x.name === pName);
@@ -145,8 +145,9 @@ export function RecommendationForm({
   const { add: addModuleRecord } = useModuleActions();
   const { add: addProduct } = useProductActions();
   const { t, lang } = useTranslation();
-  const { role } = useRole();
+  const { role, session } = useRole();
   const isAdminRole = role === "admin";
+  const draftStorageKey = `${DRAFT_STORAGE_PREFIX}${(session?.user?.id || session?.user?.email || role || "anon").toString().toLowerCase()}`;
   const isAr = lang === "ar";
   const [duplicateMode, setDuplicateMode] = useState(isDuplicate);
   const [draftRestored, setDraftRestored] = useState(false);
@@ -657,7 +658,7 @@ export function RecommendationForm({
     } else if (open && !recoToEdit) {
       let restored = false;
       try {
-        const raw = localStorage.getItem(DRAFT_STORAGE_KEY);
+        const raw = localStorage.getItem(draftStorageKey);
         if (raw) {
           const draft = JSON.parse(raw);
           if (draft && typeof draft === "object") {
@@ -720,7 +721,7 @@ export function RecommendationForm({
     if (!initialFormSnapshotRef.current || currentFormSnapshot === initialFormSnapshotRef.current) return;
     try {
       localStorage.setItem(
-        DRAFT_STORAGE_KEY,
+        draftStorageKey,
         JSON.stringify({
           selectedPrescriptions,
           cropGroups,
@@ -1242,7 +1243,7 @@ export function RecommendationForm({
       }
 
       try {
-        localStorage.removeItem(DRAFT_STORAGE_KEY);
+        localStorage.removeItem(draftStorageKey);
       } catch {
         // ignore
       }
@@ -2614,7 +2615,7 @@ export function RecommendationForm({
                     type="button"
                     onClick={() => {
                       try {
-                        localStorage.removeItem(DRAFT_STORAGE_KEY);
+                        localStorage.removeItem(draftStorageKey);
                       } catch {
                         // ignore
                       }
