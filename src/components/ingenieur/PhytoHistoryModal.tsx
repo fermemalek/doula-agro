@@ -159,7 +159,7 @@ export function PhytoHistoryModal({
   const isAr = lang === "ar";
   const queryClient = useQueryClient();
   const { role } = useRole();
-  const canBulkClear = role === "admin" || role === "ingenieur";
+  const canBulkClear = role === "admin";
   const [clearingAll, setClearingAll] = useState(false);
 
   const parcels = useParcels();
@@ -813,6 +813,36 @@ export function PhytoHistoryModal({
                 {isAr ? "لتفادي تكرار نفس المادة على نفس المحصول" : "Rotation stricte par espèce"}
               </span>
             </div>
+
+            {/* Compteurs explicites par statut (Ordre 006-D) */}
+            {(() => {
+              const seasonScope = allTreatments.filter(
+                (it) =>
+                  (selectedCrop === "all" || it.cropKey === selectedCrop) &&
+                  (selectedSeason === "all" || it.season === selectedSeason)
+              );
+              const executedCount = seasonScope.filter((it) => it.sourceType === "module" || it.sourceType === "execution").length;
+              const acceptedCount = seasonScope.filter((it) => it.sourceType === "reco" && !it.isPending).length;
+              const pendingCount = seasonScope.filter((it) => it.isPending).length;
+              return (
+                <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-bold">
+                  <span className="rounded-full border border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 px-2 py-0.5">
+                    ✅ {isAr ? `منفّذة: ${executedCount}` : `Exécutées : ${executedCount}`}
+                  </span>
+                  <span className="rounded-full border border-sky-500/40 bg-sky-500/10 text-sky-700 dark:text-sky-300 px-2 py-0.5">
+                    📋 {isAr ? `مقبولة / محجوزة: ${acceptedCount}` : `Acceptées / Réservées : ${acceptedCount}`}
+                  </span>
+                  <span className="rounded-full border border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300 px-2 py-0.5">
+                    ⏳ {isAr ? `قيد الانتظار: ${pendingCount}` : `En attente : ${pendingCount}`}
+                  </span>
+                  <span className="text-[10px] font-normal text-muted-foreground">
+                    {isAr
+                      ? "(حجب الحصة يعتمد على المنفّذة + المحجوزة)"
+                      : "(Le blocage de quota additionne Exécutées + Réservées)"}
+                  </span>
+                </div>
+              );
+            })()}
 
             {activeUsageCounts.length === 0 ? (
               <p className="text-xs text-muted-foreground italic">

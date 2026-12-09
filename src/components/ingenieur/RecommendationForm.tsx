@@ -74,10 +74,10 @@ const getPhytoProductDetails = (pName: string, products: any[]) => {
 };
 
 const CROP_GROUPS: { v: CropGroup; label: string }[] = [
-  { v: "oliviers", label: "OLIVIERS (P1, P2, P3, P4)" },
-  { v: "pommiers", label: "POMMIERS (P7, P8)" },
-  { v: "redix25", label: "REDIX 25 (P6)" },
-  { v: "nablara", label: "NABLARA (P5)" },
+  { v: "oliviers", label: "OLIVIERS (Olivier P1 et P2 P3 P4)" },
+  { v: "pommiers", label: "POMMIERS (Pommier 1 2)" },
+  { v: "redix25", label: "REDIX 25" },
+  { v: "nablara", label: "NABLARA" },
   { v: "casuarina", label: "CASUARINA" },
   { v: "p9", label: "P 9" },
   { v: "p10", label: "P 10" },
@@ -450,18 +450,14 @@ export function RecommendationForm({
     const chosenDosage = commercialProduct?.dosage || ingredient.standardDose || "";
     const chosenDar = commercialProduct?.dar || `${ingredient.phiDays}j`;
     const chosenPrice = commercialProduct?.price || "0";
+    const chosenVolume = commercialProduct?.volume || "100 L";
 
     const targetIdx = phyProducts.findIndex((p) => !p.product);
-    // Préserver impérativement le volume de bouillie déjà saisi sur le passage (ne jamais écraser par le conditionnement commercial)
-    const preservedSprayVolume =
-      (targetIdx !== -1 ? phyProducts[targetIdx]?.volume?.trim() : "") ||
-      phyProducts.find((p) => p.volume?.trim())?.volume?.trim() ||
-      "1000";
     const newRow = {
       product: chosenName,
       cible: `${pestLabel} — ${activeLabel}${codeGroup ? ` (${codeGroup})` : ""}`,
       dosage: chosenDosage,
-      volume: preservedSprayVolume,
+      volume: chosenVolume,
       dar: chosenDar,
       price: chosenPrice,
     };
@@ -1671,8 +1667,8 @@ export function RecommendationForm({
                                     : `${fertDurationCheck.wettingMin} ${t("gen.minutes")}`
                                 }
                                 className={`mt-1 w-full rounded border px-2 py-1.5 font-bold text-center ${fertDurationCheck.valid
-                                    ? "bg-muted/40 text-foreground"
-                                    : "border-red-500 bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-300"
+                                  ? "bg-muted/40 text-foreground"
+                                  : "border-red-500 bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-300"
                                   }`}
                               />
                             </label>
@@ -2099,7 +2095,7 @@ export function RecommendationForm({
                         </div>
 
                         <div className="space-y-3">
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                             <label className="block">
                               <span className="font-bold text-muted-foreground text-xs">{t("reco.sub.phyTraitName", "Nom du traitement")}</span>
                               <input
@@ -2111,6 +2107,18 @@ export function RecommendationForm({
                                 }}
                                 className="mt-1 w-full rounded border border-input bg-background px-2.5 py-1.5 text-xs font-bold"
                                 placeholder={isAr ? "مثال: معاملة 1" : "Ex: Traitement 1"}
+                              />
+                            </label>
+                            <label className="block">
+                              <span className="font-bold text-muted-foreground text-xs">
+                                {isAr ? "تاريخ هذا المرور" : "Date de ce passage"}
+                              </span>
+                              <input
+                                type="date"
+                                dir="ltr"
+                                value={phyDate || appDate}
+                                onChange={(e) => setPhyDate(e.target.value)}
+                                className="mt-1 w-full rounded border border-input bg-background px-2.5 py-1.5 text-xs font-mono font-bold"
                               />
                             </label>
                             <div className="block">
@@ -2274,10 +2282,6 @@ export function RecommendationForm({
                                     const isFrac = iracFrac.includes("FRAC");
                                     const isMultiSite = iracFrac.includes("M0") || iracFrac.includes("M") || iracFrac.includes("M01") || iracFrac.includes("M04") || iracFrac.includes("M09");
                                     const stock = getLiveStock(p.product);
-                                    const matchedProdStore = products.find((pr) => matchProductName(pr.name, p.product));
-                                    const isPowderOrGranule = /\b(wg|wp|sg|sp|df|wdg|poudre|granul|soufre|cuivre|bouillie)\b/i.test(p.product);
-                                    const stockUnit =
-                                      matchedProdStore?.unit === "kg" || isPowderOrGranule ? "kg" : "L";
                                     return (
                                       <div className="space-y-1.5 pt-0.5">
                                         <div className="flex flex-wrap items-center gap-1.5">
@@ -2306,8 +2310,8 @@ export function RecommendationForm({
                                         </div>
                                         <span className={`text-[10px] block font-semibold ${stock > 0 ? "text-emerald-600" : "text-amber-600"}`}>
                                           {stock > 0
-                                            ? `📦 Stock dispo : ${stock.toFixed(1)} ${stockUnit}`
-                                            : `⚠️ Stock non renseigné / 0 ${stockUnit}`}
+                                            ? `📦 Stock dispo : ${stock.toFixed(1)} L`
+                                            : `⚠️ Rupture (0 L) — Achat requis`}
                                         </span>
                                       </div>
                                     );
@@ -2683,8 +2687,8 @@ export function RecommendationForm({
                 onClick={() => submit(false)}
                 disabled={submitting || anyPhytoBlocking}
                 className={`inline-flex min-h-10 w-full max-w-full box-border items-center justify-center gap-2 rounded-xl border text-xs font-bold uppercase px-3 py-2 text-center whitespace-normal active:scale-95 disabled:opacity-60 disabled:cursor-not-allowed transition ${anyPhytoBlocking
-                    ? "border-red-400 bg-red-50 text-red-700 dark:bg-red-950/30 dark:text-red-300"
-                    : "border-primary/40 bg-primary/10 text-primary hover:bg-primary/20"
+                  ? "border-red-400 bg-red-50 text-red-700 dark:bg-red-950/30 dark:text-red-300"
+                  : "border-primary/40 bg-primary/10 text-primary hover:bg-primary/20"
                   }`}
               >
                 <Send className="h-3.5 w-3.5 shrink-0" />
@@ -2898,7 +2902,6 @@ export function RecommendationForm({
         open={phytoAdvisorOpen}
         onOpenChange={setPhytoAdvisorOpen}
         cropGroup={cropGroups[0]}
-        plannedDate={phyDate || appDate}
         initialSpecies={(() => {
           const joined = cropGroups.map((g) => String(g).toLowerCase()).join(" ");
           if (joined.includes("oliv") || /\bp[1-4]\b/.test(joined)) return "olivier";

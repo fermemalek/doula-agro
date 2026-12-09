@@ -54,6 +54,34 @@ export const SPECIES_LABELS: Record<PhytoCultureKey, { fr: string; ar: string; i
  * Contrôle multi-espèces strict : bloque un produit si AU MOINS UNE des espèces sélectionnées
  * est dans un stade bloqué (en précisant quelles espèces bloquent).
  */
+/**
+ * Vérification unifiée du DAR d'une spécialité commerciale (Guide + Catalogue + Formulaire).
+ * Inclut la règle DAR 28 j pour les pyréthrinoïdes IRAC 3A sur olivier.
+ */
+export function checkCommercialProductDar(
+  prodDar: string | undefined,
+  codeGroup: string | undefined,
+  daysBeforeHarvest: number | undefined,
+  isOlive: boolean
+): { blocked: boolean; darDays: number; reason?: string } {
+  const match = String(prodDar || '').match(/(\d+)/);
+  let darDays = match ? parseInt(match[1], 10) : 0;
+  const isOlive3A = isOlive && String(codeGroup || '').toUpperCase().includes('3A');
+  if (isOlive3A && darDays < 28) {
+    darDays = 28;
+  }
+  if (daysBeforeHarvest !== undefined && Number.isFinite(daysBeforeHarvest) && daysBeforeHarvest >= 0 && darDays > daysBeforeHarvest) {
+    return {
+      blocked: true,
+      darDays,
+      reason: isOlive3A
+        ? `DAR Huile d'Olive 28 j > ${daysBeforeHarvest} j avant récolte`
+        : `DAR ${darDays} j > ${daysBeforeHarvest} j avant récolte`,
+    };
+  }
+  return { blocked: false, darDays };
+}
+
 export function checkMultiSpeciesProductStage(
   product: PhytoProductInfo,
   speciesStages: Array<{ species: PhytoCultureKey; stage: GrowthStage }>
@@ -487,10 +515,10 @@ export class PhytosanitaryEngine {
       return {
         recommendedType: ['systemique', 'translaminaire'],
         dominantReason: 'curative',
-        adviceNoticeFr: 'Infection active constatée : Privilégier un produit systémique ou translaminaire doté d’un effet curatif / stop (24-72h) pour stopper l’extension interne du mycélium.',
-        adviceNoticeAr: 'إصابة فعلية مؤكدة : الأولوية لمبيد جهازي أو عابر للصفائح ذو فاعلية علاجية توقيفية (Stop effect) لاختراق الأنسجة والقضاء على ميسيليوم الفطر الداخلي.',
-        idealMixStrategyFr: 'Mélange curatif recommandé : Associer un systémique (effet stop interne) + un contact multi-site (détruit les spores externes et protège le systémique contre les mutations résistantes).',
-        idealMixStrategyAr: 'خلطة علاجية مزدوجة : دمج مبيد جهازي داخلي مع مبيد بالملامسة متعدد مواقع التأثير لتطهير السطح الخارجي وحماية المبيد الجهازي من انكسار المقاومة.',
+        adviceNoticeFr: 'Symptômes visibles signalés : vérifier le diagnostic terrain et privilégier, si un traitement est confirmé, une spécialité systémique ou translaminaire autorisée selon la notice du fabricant.',
+        adviceNoticeAr: 'أعراض مرئية مُبلّغ عنها: يُنصح بالتحقق من التشخيص الميداني وتفضيل مبيد جهازي أو عابر للصفائح مرخّص وفق بطاقة المصنّع عند تأكيد الحاجة للتدخل.',
+        idealMixStrategyFr: 'Option à évaluer par l’ingénieur : un systémique/translaminaire ou une association documentée avec un contact multi-site, selon compatibilité de cuve.',
+        idealMixStrategyAr: 'خيار يقيّمه المهندس: مبيد جهازي/عابر للصفائح أو مزيج موثّق مع ملامسة متعدد المواقع حسب التوافق الكيميائي في الخزان.',
       };
     }
 
@@ -524,8 +552,8 @@ export class PhytosanitaryEngine {
       dominantReason: 'preventive',
       adviceNoticeFr: 'Traitement protecteur standard (Temps sec) : Un produit de contact multi-site (Cuivre, Soufre, Captane) est idéal pour limiter la pression sans risque de sélection de résistance.',
       adviceNoticeAr: 'معاملة وقائية قياسية (طقس مستقر) : مبيد بالملامسة متعدد مواقع التأثير (نحاس، كبريت، كابتان) مثالي لبناء درع سطحي مانع للأبواغ دون خطر نشوء مناعة.',
-      idealMixStrategyFr: 'Association d’excellence : Contact multi-site seul ou couplé à un systémique pour sécuriser à la fois la surface et l’intérieur de la plante.',
-      idealMixStrategyAr: 'مزيج وقائي متوازن : ملامسة متعدد المواقع بمفرده أو مدعوم بجهازي مقنن لحماية السطح والداخل معاً.',
+      idealMixStrategyFr: 'Option préventive : un contact multi-site seul en protection de surface, ou un programme alterné validé par l’ingénieur.',
+      idealMixStrategyAr: 'خيار وقائي: مبيد بالملامسة متعدد المواقع بمفرده للحماية السطحية، أو برنامج متناوب يقرّه المهندس.',
     };
   }
 

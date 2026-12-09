@@ -43,6 +43,7 @@ import {
   getPestVisualAsset,
   checkProductBlockedForGrowthStage,
   checkMultiSpeciesProductStage,
+  checkCommercialProductDar,
   SPECIES_LABELS,
   isFruitBearingStage,
   getDefaultPhenologicalStage,
@@ -135,13 +136,33 @@ export function PhytoAdvisorModal({
   // Suivi des images en erreur pour basculer proprement sur un visuel de secours
   const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
 
-  // Étapes de l'assistant (initialisé automatiquement selon l'espèce et la date courante)
+  // Clé de mémorisation du stade réellement observé par parcelle/groupe cultural
+  const observedStageStorageKey = `doula_observed_stage_v1_${(cropGroup || resolvedInitialSpecies).toLowerCase().replace(/[^a-z0-9_-]/g, '_')}`;
+
+  const readObservedStage = (): GrowthStage | null => {
+    try {
+      const saved = localStorage.getItem(observedStageStorageKey);
+      if (saved && PHENOLOGICAL_STAGES.some((s) => s.id === saved)) {
+        return saved as GrowthStage;
+      }
+    } catch {
+      // ignore
+    }
+    return null;
+  };
+
+  // Étapes de l'assistant (priorité au stade réellement observé et mémorisé pour la parcelle, sinon défaut calendrier)
   const [selectedStage, setSelectedStage] = useState<GrowthStage>(() =>
-    getDefaultPhenologicalStage(resolvedInitialSpecies, new Date())
+    readObservedStage() || getDefaultPhenologicalStage(resolvedInitialSpecies, new Date())
   );
+  const [stageIsObserved, setStageIsObserved] = useState<boolean>(() => Boolean(readObservedStage()));
   const [selectedPestId, setSelectedPestId] = useState<string | null>(null);
+  const [extraObservations, setExtraObservations] = useState<string[]>([]);
   const [pressureLevel, setPressureLevel] = useState<'legere' | 'moyenne' | 'forte'>('moyenne');
   const [galleryPest, setGalleryPest] = useState<PestTarget | null>(null);
+
+  const isLeaflessStage =
+    selectedStage === 'dormance' || selectedStage === 'chute_feuilles' || selectedStage === 'post_recolte_chute_feuilles';
 
   // Arbre de décision agronomique : Contact vs Systémique vs Translaminaire
   const [isRainExpectedSoon, setIsRainExpectedSoon] = useState<boolean>(false);
@@ -287,9 +308,22 @@ export function PhytoAdvisorModal({
     setCurrentCrop(initialCrop);
     setCatalogCropFilter(isMultiSpecies ? 'multi' : resolvedInitialSpecies);
     const savedOrDef = getSavedHarvestDate(resolvedInitialSpecies) || getEstimatedHarvestDateISO(resolvedInitialSpecies);
-    setSelectedStage(getDefaultPhenologicalStage(resolvedInitialSpecies, new Date(), savedOrDef));
+    const observed = readObservedStage();
+    if (observed) {
+      setSelectedStage(observed);
+      setStageIsObserved(true);
+    } else {
+      setSelectedStage(getDefaultPhenologicalStage(resolvedInitialSpecies, new Date(), savedOrDef));
+      setStageIsObserved(false);
+    }
     setSelectedPestId(null);
   }, [open, initialCrop, resolvedInitialSpecies, isMultiSpecies]);
+
+  useEffect(() => {
+    if (isLeaflessStage && isRapidShootsGrowth) {
+      setIsRapidShootsGrowth(false);
+    }
+  }, [isLeaflessStage, isRapidShootsGrowth]);
 
   // Traitements historiques passés pour détecter les résistances
   const { data: recos = [] } = useRecommendations();
@@ -323,6 +357,7 @@ export function PhytoAdvisorModal({
       stockQty: number;
       stockUnit: string;
       stageCheck: { blocked: boolean; reason?: string };
+      darCheck: { blocked: boolean; darDays: number; reason?: string };
     }> = [];
 
     for (const prod of PHYTO_DATABASE) {
@@ -368,23 +403,25 @@ export function PhytoAdvisorModal({
       const stockQty = stockMatches.reduce((sum, s) => sum + Math.max(0, s.quantity - (s.consumed || 0)), 0);
       const stockUnit = stockMatches[0]?.unit || 'L/kg';
 
-      // 4. Vérification blocage stade phénologique
+      // 4. Vérification blocage stade phénologique + DAR individuel de la spécialité commerciale
       const stageCheck = isMultiSpecies
         ? checkMultiSpeciesProductStage(prod, speciesStages)
         : checkProductBlockedForGrowthStage(prod, selectedStage);
+      const isOliveContext = currentCrop === 'olive' || (isMultiSpecies && activeSpeciesList.includes('olivier'));
+      const darCheck = checkCommercialProductDar(prod.dar, prod.codeGroup || ingredient.codeGroup, daysBeforeHarvest, isOliveContext);
 
-      results.push({ prod, stockQty, stockUnit, stageCheck });
+      results.push({ prod, stockQty, stockUnit, stageCheck, darCheck });
     }
 
-    // Tri : 1) En stock ferme en premier, 2) Non bloqués au stade, 3) Validés INPV/FITO, 4) Alphabétique
+    // Tri : 1) Non bloqués (DAR & stade) en premier, 2) En stock ferme, 3) Validés INPV/FITO, 4) Alphabétique
     results.sort((a, b) => {
+      const aBlocked = a.darCheck.blocked || a.stageCheck.blocked ? 1 : 0;
+      const bBlocked = b.darCheck.blocked || b.stageCheck.blocked ? 1 : 0;
+      if (aBlocked !== bBlocked) return aBlocked - bBlocked;
       const aInStock = a.stockQty > 0 ? 1 : 0;
       const bInStock = b.stockQty > 0 ? 1 : 0;
       if (aInStock !== bInStock) return bInStock - aInStock;
       if (aInStock && bInStock && a.stockQty !== b.stockQty) return b.stockQty - a.stockQty;
-      const aBlocked = a.stageCheck.blocked ? 1 : 0;
-      const bBlocked = b.stageCheck.blocked ? 1 : 0;
-      if (aBlocked !== bBlocked) return aBlocked - bBlocked;
       const aVal = a.prod.validationStatus === 'validated' ? 1 : 0;
       const bVal = b.prod.validationStatus === 'validated' ? 1 : 0;
       if (aVal !== bVal) return bVal - aVal;
@@ -819,6 +856,11 @@ export function PhytoAdvisorModal({
                       {isAr
                         ? PHENOLOGICAL_STAGES.find(s => s.id === selectedStage)?.labelAr
                         : PHENOLOGICAL_STAGES.find(s => s.id === selectedStage)?.labelFr}
+                      <span className="ml-1.5 text-[9px] font-semibold px-1.5 py-0.5 rounded-full border border-primary/30 bg-primary/10">
+                        {stageIsObserved
+                          ? (isAr ? "مرصود ومُثبّت" : "Observé & mémorisé")
+                          : (isAr ? "افتراضي حسب التقويم" : "Estimation calendrier")}
+                      </span>
                     </span>
                   </div>
 
@@ -831,6 +873,12 @@ export function PhytoAdvisorModal({
                           type="button"
                           onClick={() => {
                             setSelectedStage(st.id);
+                            setStageIsObserved(true);
+                            try {
+                              localStorage.setItem(observedStageStorageKey, st.id);
+                            } catch {
+                              // ignore
+                            }
                             setSelectedPestId(null);
                           }}
                           className={`flex flex-col items-center justify-center p-2 rounded-xl border text-center transition-all min-h-[72px] ${isSelected
@@ -1003,6 +1051,53 @@ export function PhytoAdvisorModal({
                       </button>
                     </div>
                   )}
+
+                  {/* Observations multiples de terrain (sans génération automatique de mélange) */}
+                  <div className="rounded-xl border bg-background/70 p-2.5 space-y-1.5">
+                    <div className="flex flex-wrap items-center justify-between gap-1">
+                      <span className="text-[10px] font-extrabold uppercase text-muted-foreground">
+                        📝 {isAr ? "ملاحظات حقلية إضافية (دون خلط تلقائي)" : "Observations complémentaires terrain (sans mélange auto)"}
+                      </span>
+                      {extraObservations.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setExtraObservations([])}
+                          className="text-[10px] font-bold text-primary underline"
+                        >
+                          {isAr ? "مسح" : "Effacer"}
+                        </button>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {[
+                        ...(currentCrop === 'olive'
+                          ? [{ id: 'defoliation_inhabituelle', fr: 'Défoliation inhabituelle (Olivier)', ar: 'تساقط غير طبيعي للأوراق (زيتون)' }]
+                          : []),
+                        ...eligiblePests.slice(0, 6).map((p) => ({ id: p.id, fr: p.nameFr, ar: p.nameAr })),
+                      ].map((obs) => {
+                        const checked = extraObservations.includes(obs.id);
+                        return (
+                          <button
+                            key={obs.id}
+                            type="button"
+                            onClick={() =>
+                              setExtraObservations((prev) =>
+                                prev.includes(obs.id) ? prev.filter((x) => x !== obs.id) : [...prev, obs.id]
+                              )
+                            }
+                            className={`px-2 py-1 rounded-lg border text-[10px] font-bold transition ${
+                              checked
+                                ? 'bg-amber-500/15 border-amber-500 text-amber-800 dark:text-amber-200'
+                                : 'bg-background border-input text-muted-foreground hover:bg-muted'
+                            }`}
+                          >
+                            {checked ? '✓ ' : '+ '}
+                            {isAr ? obs.ar : obs.fr}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
                 </div>
 
                 {/* ARBRE DE DÉCISION AGRONOMIQUE : CONTACT VS SYSTÉMIQUE */}
@@ -1109,41 +1204,49 @@ export function PhytoAdvisorModal({
                             {isAr ? "أعراض إصابة مرئية" : "Infection déjà visible"}
                           </p>
                           <p className="text-[9px] opacity-80 mt-0.5">
-                            {isAr ? "مطلوب مفعول علاجي توقيفي" : "Action curative (stop 24-72h)"}
+                            {isAr ? "تقييم تدخل علاجي حسب التشخيص" : "Symptômes observés (diagnostic terrain requis)"}
                           </p>
                         </div>
                       </button>
 
-                      {/* Bascule 3 : Croissance foliaire active */}
+                      {/* Bascule 3 : Croissance foliaire active (désactivée sur stades sans feuilles) */}
                       <button
                         type="button"
-                        onClick={() => setIsRapidShootsGrowth(!isRapidShootsGrowth)}
-                        className={`p-2.5 rounded-xl border text-left transition-all flex items-start gap-2.5 ${isRapidShootsGrowth
-                          ? 'bg-emerald-500/15 border-emerald-500 text-emerald-900 dark:text-emerald-200 ring-1 ring-emerald-500'
-                          : 'bg-background border-input hover:bg-muted/50 text-muted-foreground'
-                          }`}
+                        disabled={isLeaflessStage}
+                        onClick={() => {
+                          if (!isLeaflessStage) setIsRapidShootsGrowth(!isRapidShootsGrowth);
+                        }}
+                        className={`p-2.5 rounded-xl border text-left transition-all flex items-start gap-2.5 ${
+                          isLeaflessStage
+                            ? 'bg-muted/40 border-input text-muted-foreground opacity-50 cursor-not-allowed'
+                            : isRapidShootsGrowth
+                              ? 'bg-emerald-500/15 border-emerald-500 text-emerald-900 dark:text-emerald-200 ring-1 ring-emerald-500'
+                              : 'bg-background border-input hover:bg-muted/50 text-muted-foreground'
+                        }`}
                       >
-                        <Layers className={`h-4 w-4 shrink-0 mt-0.5 ${isRapidShootsGrowth ? 'text-emerald-600' : 'text-muted-foreground'}`} />
+                        <Layers className={`h-4 w-4 shrink-0 mt-0.5 ${isRapidShootsGrowth && !isLeaflessStage ? 'text-emerald-600' : 'text-muted-foreground'}`} />
                         <div className="min-w-0">
                           <p className="text-[11px] font-bold leading-tight">
                             {isAr ? "نمو خضري سريع" : "Pousse foliaire rapide"}
                           </p>
                           <p className="text-[9px] opacity-80 mt-0.5">
-                            {isAr ? "حماية النموات الجديدة" : "Couvrir les organes néoformés"}
+                            {isLeaflessStage
+                              ? isAr ? "غير منطبق بدون أوراق" : "Inapplicable sans feuilles"
+                              : isAr ? "حماية النموات الجديدة" : "Couvrir les organes néoformés"}
                           </p>
                         </div>
                       </button>
 
-                      {/* Bascule 4 : Cueillette imminente (calculée automatiquement selon prochaine campagne, active uniquement sur stades fruitiers) */}
+                      {/* Bascule 4 : Cueillette imminente (DAR toujours actif par date de passage) */}
                       <div
                         className={`p-2.5 rounded-xl border text-left transition-all flex flex-col gap-1.5 ${
-                          isFruitStage && daysBeforeHarvest < 15
+                          daysBeforeHarvest < 15
                             ? 'bg-amber-500/15 border-amber-500 text-amber-900 dark:text-amber-200 ring-1 ring-amber-500'
                             : 'bg-background border-input text-muted-foreground'
                         }`}
                       >
                         <div className="flex items-start gap-2">
-                          <Clock className={`h-4 w-4 shrink-0 mt-0.5 ${isFruitStage && daysBeforeHarvest < 15 ? 'text-amber-600' : 'text-muted-foreground'}`} />
+                          <Clock className={`h-4 w-4 shrink-0 mt-0.5 ${daysBeforeHarvest < 15 ? 'text-amber-600' : 'text-muted-foreground'}`} />
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center justify-between gap-1">
                               <p className="text-[11px] font-bold leading-tight">
@@ -1156,18 +1259,10 @@ export function PhytoAdvisorModal({
                               )}
                             </div>
                             <p className="text-[9.5px] font-bold mt-0.5">
-                              {!isFruitStage ? (
-                                <span className="text-muted-foreground font-semibold">
-                                  {isAr ? "خارج طور الإثمار (فحص DAR غير مفعّل)" : "Hors stade fruitier (DAR inactif)"}
-                                </span>
-                              ) : (
-                                <>
-                                  <span dir="ltr" className="inline-block font-mono">{daysBeforeHarvest} j</span>{" "}
-                                  {daysBeforeHarvest < 15
-                                    ? isAr ? "(< 15 يوم — حرج)" : "(< 15 j — critique)"
-                                    : isAr ? "قبل الجني" : "avant récolte"}
-                                </>
-                              )}
+                              <span dir="ltr" className="inline-block font-mono">{daysBeforeHarvest} j</span>{" "}
+                              {daysBeforeHarvest < 15
+                                ? isAr ? "(< 15 يوم — فحص DAR مفعّل)" : "(< 15 j — DAR actif)"
+                                : isAr ? "قبل الجني (DAR مفعّل)" : "avant récolte (DAR actif)"}
                             </p>
                           </div>
                         </div>
@@ -1229,6 +1324,14 @@ export function PhytoAdvisorModal({
                             {isAr ? modeRecommendation.idealMixStrategyAr : modeRecommendation.idealMixStrategyFr}
                           </span>
                         </div>
+                      </div>
+                      {/* Repères terminologiques courts (DAR, DRE, Contact, Systémique, Translaminaire) */}
+                      <div className="flex flex-wrap gap-x-3 gap-y-1 pt-1 border-t text-[9.5px] text-muted-foreground">
+                        <span><strong>DAR</strong> : {isAr ? "فترة الأمان قبل الجني" : "Délai Avant Récolte"}</span>
+                        <span><strong>DRE</strong> : {isAr ? "مهلة إعادة الدخول للقطعة" : "Délai de Réentrée"}</span>
+                        <span><strong>{isAr ? "ملامسة" : "Contact"}</strong> : {isAr ? "حماية سطحية" : "action de surface"}</span>
+                        <span><strong>{isAr ? "جهازي" : "Systémique"}</strong> : {isAr ? "ينتقل في العصارة" : "circule dans la sève"}</span>
+                        <span><strong>{isAr ? "عابر للصفائح" : "Translaminaire"}</strong> : {isAr ? "يخترق سمك الورقة" : "pénètre le limbe"}</span>
                       </div>
                     </div>
                   </div>
@@ -1403,24 +1506,29 @@ export function PhytoAdvisorModal({
                                 </div>
 
                                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                                  {matchingProducts.map(({ prod, stockQty, stockUnit, stageCheck }, pIdx) => {
+                                  {matchingProducts.map(({ prod, stockQty, stockUnit, stageCheck, darCheck }, pIdx) => {
                                     const inStock = stockQty > 0;
+                                    const isProdBlocked = darCheck.blocked;
                                     return (
                                       <button
                                         key={`${prod.name}-${pIdx}`}
                                         type="button"
+                                        disabled={isProdBlocked}
                                         onClick={() => {
+                                          if (isProdBlocked) return;
                                           if (onSelectIngredient) {
                                             onSelectIngredient(ingredient, activePest, prod);
                                           }
                                           onOpenChange(false);
                                         }}
-                                        className={`w-full min-w-0 text-start rounded-xl border p-2.5 transition cursor-pointer space-y-1.5 ${
-                                          stageCheck.blocked
-                                            ? 'bg-destructive/5 border-destructive/30 hover:border-destructive/60'
-                                            : inStock
-                                              ? 'bg-emerald-500/10 border-emerald-500/40 hover:border-emerald-600 shadow-xs'
-                                              : 'bg-card border-input hover:border-primary/60'
+                                        className={`w-full min-w-0 text-start rounded-xl border p-2.5 transition space-y-1.5 ${
+                                          isProdBlocked
+                                            ? 'bg-red-50 dark:bg-red-950/30 border-red-400 opacity-70 cursor-not-allowed'
+                                            : stageCheck.blocked
+                                              ? 'bg-destructive/5 border-destructive/30 hover:border-destructive/60 cursor-pointer'
+                                              : inStock
+                                                ? 'bg-emerald-500/10 border-emerald-500/40 hover:border-emerald-600 shadow-xs cursor-pointer'
+                                                : 'bg-card border-input hover:border-primary/60 cursor-pointer'
                                         }`}
                                       >
                                         <div className="flex flex-wrap items-center justify-between gap-1.5 min-w-0">
@@ -1428,6 +1536,11 @@ export function PhytoAdvisorModal({
                                             {prod.name}
                                           </span>
                                           <div className="flex flex-wrap items-center gap-1">
+                                            {darCheck.blocked && (
+                                              <span className="rounded-full bg-red-600 text-white px-2 py-0.5 text-[9px] font-black whitespace-nowrap">
+                                                ⛔ {darCheck.reason}
+                                              </span>
+                                            )}
                                             {inStock ? (
                                               <span className="rounded-full bg-emerald-600 text-white px-2 py-0.5 text-[9px] font-black whitespace-nowrap">
                                                 {isAr

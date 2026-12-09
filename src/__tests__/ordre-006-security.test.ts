@@ -1,7 +1,8 @@
 import { describe, it, expect } from "vitest";
 import { evaluateOpenMeteoSprayStatus } from "@/pages/Meteo";
 import { sanitizeHourlyChillSeries } from "@/components/meteo/ChillHoursComparator";
-import { evaluatePhytoTemporalConflicts, PhytosanitaryEngine } from "@/lib/phyto/engine";
+import { evaluatePhytoTemporalConflicts, PhytosanitaryEngine, checkCommercialProductDar } from "@/lib/phyto/engine";
+import { evaluateWeatherFreshness } from "@/lib/weather-forecast";
 import { ACTIVE_INGREDIENTS_DATABASE, PEST_TARGETS_DATABASE } from "@/lib/phyto/database";
 import { checkPhytoPassagesDARCompliance } from "@/lib/safety-checks";
 import {
@@ -382,5 +383,17 @@ describe("ORDRE MAESTRO 006-B — Contre-revue Bilal (Cloisonnement brouillons, 
     for (const ev of overDar) {
       expect(ev.isAllowed).toBe(false);
     }
+  });
+
+  it("Ordre 006-D : vérifie le DAR individuel des spécialités commerciales (dont 28j olivier IRAC 3A) et la fraîcheur météo", () => {
+    expect(checkCommercialProductDar("21j", "FRAC 3", 7, false).blocked).toBe(true);
+    expect(checkCommercialProductDar("7j", "FRAC 3", 7, false).blocked).toBe(false);
+    expect(checkCommercialProductDar("7j", "IRAC 3A", 14, true).blocked).toBe(true);
+    expect(checkCommercialProductDar("7j", "IRAC 3A", 28, true).blocked).toBe(false);
+
+    const now = Date.parse("2026-12-09T12:00:00Z");
+    expect(evaluateWeatherFreshness("2026-12-09T11:30:00Z", now).status).toBe("fresh");
+    expect(evaluateWeatherFreshness("2026-12-09T07:00:00Z", now).status).toBe("stale");
+    expect(evaluateWeatherFreshness(null, now).status).toBe("unknown");
   });
 });

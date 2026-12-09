@@ -1315,15 +1315,7 @@ function RecommandationsPageContent() {
             return (
               <li
                 key={r.id}
-                onClick={() => {
-                  if (displayRole === "ingenieur") {
-                    setEditingReco(r);
-                    setIsDuplicate(false);
-                    setFormOpen(true);
-                  } else {
-                    setDetail(r);
-                  }
-                }}
+                onClick={() => setDetail(r)}
                 className={`w-full max-w-full min-w-0 overflow-hidden flex flex-col gap-2.5 cursor-pointer rounded-2xl border p-3.5 shadow-xs transition active:scale-[0.99] hover:shadow-md ${config.cardTone} ${selectedRecoIds.has(r.id) ? "ring-2 ring-primary border-primary bg-primary/10" : ""
                   }`}
               >

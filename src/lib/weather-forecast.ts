@@ -53,13 +53,38 @@ export async function diagnoseWindForDate(isoDate: string): Promise<WindDiag | n
   }
 }
 
+export interface WeatherFreshnessResult {
+  status: "fresh" | "stale" | "unknown";
+  ageMinutes: number | null;
+}
+
+/**
+ * Évalue la fraîcheur d'un horodatage météo (par défaut : périmé au-delà de 180 min / 3 h).
+ */
+export function evaluateWeatherFreshness(
+  timestampIso: string | null | undefined,
+  nowMs: number = Date.now(),
+  maxAgeMinutes = 180
+): WeatherFreshnessResult {
+  if (!timestampIso) return { status: "unknown", ageMinutes: null };
+  const ts = Date.parse(timestampIso);
+  if (!Number.isFinite(ts)) return { status: "unknown", ageMinutes: null };
+  const ageMin = Math.max(0, Math.round((nowMs - ts) / 60000));
+  return {
+    status: ageMin > maxAgeMinutes ? "stale" : "fresh",
+    ageMinutes: ageMin,
+  };
+}
+
 export type RainForecast48h = {
-  totalMm: number;
+  totalMm: number | null;
+  unavailable?: boolean;
   isContaminatingRain: boolean; // >= 20 mm (seuil de délavage/lessivage des produits de contact)
   hasRain: boolean;             // > 0 mm
   maxProbability: number;       // %
   summary: string;
   source: 'open-meteo' | 'openweather';
+  fetchedAt?: string;
 };
 
 /**
@@ -75,23 +100,46 @@ export async function getRainForecast48h(): Promise<RainForecast48h | null> {
       const data = await res.json();
       const dailySum = data.daily?.precipitation_sum || [];
       const dailyProb = data.daily?.precipitation_probability_max || [];
+      const rawDay0 = dailySum[0];
+      const rawDay1 = dailySum[1];
+      if (
+        rawDay0 === null ||
+        rawDay0 === undefined ||
+        rawDay1 === null ||
+        rawDay1 === undefined ||
+        !Number.isFinite(Number(rawDay0)) ||
+        !Number.isFinite(Number(rawDay1))
+      ) {
+        return {
+          totalMm: null,
+          unavailable: true,
+          isContaminatingRain: false,
+          hasRain: false,
+          maxProbability: 0,
+          summary: "Données pluie 48h incomplètes / indisponibles",
+          source: 'open-meteo',
+          fetchedAt: new Date().toISOString(),
+        };
+      }
       // Cumul 48h = Aujourd'hui (J0) + Demain (J1)
-      const day0 = Number(dailySum[0] || 0);
-      const day1 = Number(dailySum[1] || 0);
+      const day0 = Number(rawDay0);
+      const day1 = Number(rawDay1);
       const totalMm = Math.round((day0 + day1) * 10) / 10;
       const maxProb = Math.max(Number(dailyProb[0] || 0), Number(dailyProb[1] || 0));
 
       return {
         totalMm,
+        unavailable: false,
         isContaminatingRain: totalMm >= 20,
         hasRain: totalMm > 0,
         maxProbability: maxProb,
         summary: totalMm >= 20
-          ? `Alerte délavage : ${totalMm} mm prévus sous 48h`
+          ? `Risque de lessivage : ${totalMm} mm prévus sous 48h (J0+J1)`
           : totalMm > 0
-          ? `Pluie faible/modérée (${totalMm} mm sous 48h)`
-          : `Temps sec (< 1 mm sous 48h)`,
+          ? `Pluie faible/modérée (${totalMm} mm sous 48h, J0+J1)`
+          : `Temps sec (< 1 mm sous 48h, J0+J1)`,
         source: 'open-meteo',
+        fetchedAt: new Date().toISOString(),
       };
     }
   } catch (err) {
