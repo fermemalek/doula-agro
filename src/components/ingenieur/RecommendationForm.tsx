@@ -74,10 +74,10 @@ const getPhytoProductDetails = (pName: string, products: any[]) => {
 };
 
 const CROP_GROUPS: { v: CropGroup; label: string }[] = [
-  { v: "oliviers", label: "OLIVIERS (Olivier P1 et P2 P3 P4)" },
-  { v: "pommiers", label: "POMMIERS (Pommier 1 2)" },
-  { v: "redix25", label: "REDIX 25" },
-  { v: "nablara", label: "NABLARA" },
+  { v: "oliviers", label: "OLIVIERS (P1–P4)" },
+  { v: "pommiers", label: "POMMIERS (P7–P8)" },
+  { v: "redix25", label: "REDIX 25 (P6)" },
+  { v: "nablara", label: "NABLARA (P5)" },
   { v: "casuarina", label: "CASUARINA" },
   { v: "p9", label: "P 9" },
   { v: "p10", label: "P 10" },
@@ -165,12 +165,15 @@ export function RecommendationForm({
     setDuplicateMode(isDuplicate);
   }, [isDuplicate, open]);
 
-  const getLiveStockStatus = (prodName: string): { status: "known" | "unknown"; qty: number } => {
+  const getLiveStockStatus = (prodName: string): { status: "known" | "unknown"; qty: number; unit?: string } => {
     if (!prodName) return { status: "unknown", qty: 0 };
     const matched = suppliers.filter((p) => matchProductName(p.productName, prodName));
     if (matched.length === 0) return { status: "unknown", qty: 0 };
     const qty = matched.reduce((sum, p) => sum + Math.max(0, p.quantity - (p.consumed || 0)), 0);
-    return { status: "known", qty };
+    const rawUnit = matched.find((p) => p.unit)?.unit;
+    const normalizedUnit =
+      rawUnit && /kg|g/i.test(rawUnit) ? "kg" : rawUnit && /l|cc|ml/i.test(rawUnit) ? "L" : undefined;
+    return { status: "known", qty, unit: normalizedUnit };
   };
 
   const getLiveStock = (prodName: string): number => getLiveStockStatus(prodName).qty;
@@ -453,14 +456,18 @@ export function RecommendationForm({
     const chosenDosage = commercialProduct?.dosage || ingredient.standardDose || "";
     const chosenDar = commercialProduct?.dar || `${ingredient.phiDays}j`;
     const chosenPrice = commercialProduct?.price || "0";
-    const chosenVolume = commercialProduct?.volume || "100 L";
 
     const targetIdx = phyProducts.findIndex((p) => !p.product);
+    // Préserver impérativement le volume de bouillie déjà saisi sur le passage (ne jamais écraser par le conditionnement commercial ex: "1 Kg")
+    const preservedSprayVolume =
+      (targetIdx !== -1 ? phyProducts[targetIdx]?.volume?.trim() : "") ||
+      phyProducts.find((p) => p.volume?.trim())?.volume?.trim() ||
+      "1000";
     const newRow = {
       product: chosenName,
       cible: `${pestLabel} — ${activeLabel}${codeGroup ? ` (${codeGroup})` : ""}`,
       dosage: chosenDosage,
-      volume: chosenVolume,
+      volume: preservedSprayVolume,
       dar: chosenDar,
       price: chosenPrice,
     };
@@ -2288,7 +2295,8 @@ export function RecommendationForm({
                                     const matchedProdStore = products.find((pr) => matchProductName(pr.name, p.product));
                                     const isPowderOrGranule = /\b(wg|wp|sg|sp|df|wdg|poudre|granul|soufre|cuivre|bouillie)\b/i.test(p.product);
                                     const stockUnit =
-                                      matchedProdStore?.unit === "kg" || isPowderOrGranule ? "kg" : "L";
+                                      stockInfo.unit ||
+                                      (matchedProdStore?.unit === "kg" || isPowderOrGranule ? "kg" : "L");
                                     return (
                                       <div className="space-y-1.5 pt-0.5">
                                         <div className="flex flex-wrap items-center gap-1.5">
@@ -2925,6 +2933,7 @@ export function RecommendationForm({
         open={phytoAdvisorOpen}
         onOpenChange={setPhytoAdvisorOpen}
         cropGroup={cropGroups[0]}
+        plannedDate={phyDate || appDate}
         initialSpecies={(() => {
           const joined = cropGroups.map((g) => String(g).toLowerCase()).join(" ");
           if (joined.includes("oliv") || /\bp[1-4]\b/.test(joined)) return "olivier";
