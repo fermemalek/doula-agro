@@ -406,6 +406,8 @@ function LoginPage() {
           </div>
         )}
 
+        {!IS_ISOLATED_TEST_MODE && (
+          <>
         <form onSubmit={onSubmit} className="space-y-3">
           {mode === "signup" && (
             <div className="space-y-1.5">
@@ -497,9 +499,12 @@ function LoginPage() {
             {mode === "signin" ? "Créer un compte" : "Se connecter"}
           </button>
         </p>
+          </>
+        )}
       </Card>
 
       {/* DIALOG DE RÉINITIALISATION RAPIDE DE MOT DE PASSE */}
+      {!IS_ISOLATED_TEST_MODE && (
       <Dialog open={resetModalOpen} onOpenChange={setResetModalOpen}>
         <DialogContent className="max-w-sm rounded-2xl p-5">
           <DialogHeader className="text-left space-y-1">
@@ -567,6 +572,7 @@ function LoginPage() {
           </form>
         </DialogContent>
       </Dialog>
+      )}
     </main>
   );
 }
