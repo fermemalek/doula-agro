@@ -16,7 +16,7 @@ import { toast } from "sonner";
 
 export function IngenieurHome() {
   const navigate = useNavigate();
-  const { userId, session } = useRole();
+  const { userId, session, isAdmin } = useRole();
   const accountName =
     (session?.user?.user_metadata?.full_name as string)?.trim() ||
     (session?.user?.email ? session.user.email.split("@")[0] : "");
@@ -28,9 +28,11 @@ export function IngenieurHome() {
   const [resetting, setResetting] = useState(false);
   const { resetAllToPending } = useRecommendationActions();
 
-  // Passer automatiquement l'interface en Arabe dès l'ouverture de l'espace Ingénieur
+  // Persistance de la langue choisie (ne plus écraser en arabe à chaque visite)
   useEffect(() => {
-    saveConfig({ lang: "ar" });
+    if (!cfg.lang) {
+      saveConfig({ lang: "ar" });
+    }
   }, []);
 
   const localIrr = useAllModuleRecords("irrigation");
@@ -106,13 +108,36 @@ export function IngenieurHome() {
       .slice(0, 3);
   }, [mine]);
 
-  const pendingCount = useMemo(() => {
-    return mine.filter((r) => r.status === "envoyee" || !r.status).length;
-  }, [mine]);
+  // Classification rigoureuse en 6 statuts distincts (une recommandation acceptée n'est jamais comptée exécutée)
+  const getRecoLifecycle = (
+    r: Recommendation
+  ): "pending" | "accepted" | "scheduled" | "partial" | "executed" | "rejected" => {
+    if (r.status === "rejetee") return "rejected";
+    if (r.status === "acceptee" || r.status === "transferee") {
+      const matchingProgs = allPrograms.filter(
+        (p) => p.reco_id === r.id || p.payload?.reco_id === r.id
+      );
+      if (matchingProgs.length === 0) return "accepted";
+      const executedProgs = matchingProgs.filter(
+        (p) => p.status === "execute" || Boolean(p.executedAt) || Boolean(p.executed_at)
+      );
+      if (executedProgs.length === matchingProgs.length) return "executed";
+      if (executedProgs.length > 0) return "partial";
+      return "scheduled";
+    }
+    return "pending";
+  };
 
-  const executedCount = useMemo(() => {
-    return mine.filter((r) => r.status === "acceptee" || r.status === "transferee").length;
-  }, [mine]);
+  const statusCounts = useMemo(() => {
+    const counts = { pending: 0, accepted: 0, scheduled: 0, partial: 0, executed: 0, rejected: 0 };
+    for (const r of mine) {
+      counts[getRecoLifecycle(r)]++;
+    }
+    return counts;
+  }, [mine, allPrograms]);
+
+  const pendingCount = statusCounts.pending;
+  const acceptedTotalCount = statusCounts.accepted + statusCounts.scheduled + statusCounts.partial + statusCounts.executed;
 
   const cfg = useConfig();
   const currentLang = cfg.lang || "ar";
@@ -144,18 +169,21 @@ export function IngenieurHome() {
   };
 
   const getRecoStatusInfo = (r: Recommendation) => {
-    if (r.status === "acceptee" || r.status === "transferee") {
-      const matchingProgs = allPrograms.filter(p => p.reco_id === r.id || p.payload?.reco_id === r.id);
-      if (matchingProgs.length > 0) {
-        const allExecuted = matchingProgs.every(p => p.status === "execute" || p.executedAt !== undefined || p.executed_at !== null);
-        if (allExecuted) {
-          return { label: currentLang === "ar" ? "مقبول (منفذ)" : "Accepté (Exécuté)", tone: "border-emerald-500/30 bg-emerald-500/5 text-emerald-700 font-bold" };
-        }
-      }
-      return { label: currentLang === "ar" ? "مقبول" : "Accepté", tone: "border-emerald-500/30 bg-emerald-500/5 text-emerald-700 font-bold" };
+    const lc = getRecoLifecycle(r);
+    if (lc === "executed") {
+      return { label: currentLang === "ar" ? "منفّذة" : "Exécutée", tone: "border-emerald-600/40 bg-emerald-500/15 text-emerald-700 font-bold" };
     }
-    if (r.status === "rejetee") {
-      return { label: currentLang === "ar" ? "مرفوض" : "Rejeté", tone: "border-destructive/30 bg-destructive/5 text-destructive font-bold" };
+    if (lc === "partial") {
+      return { label: currentLang === "ar" ? "منفّذة جزئياً" : "Partiellement exécutée", tone: "border-teal-500/40 bg-teal-500/10 text-teal-700 font-bold" };
+    }
+    if (lc === "scheduled") {
+      return { label: currentLang === "ar" ? "مبرمجة" : "Programmée", tone: "border-violet-500/40 bg-violet-500/10 text-violet-700 font-bold" };
+    }
+    if (lc === "accepted") {
+      return { label: currentLang === "ar" ? "مقبولة" : "Acceptée", tone: "border-emerald-500/30 bg-emerald-500/5 text-emerald-700 font-bold" };
+    }
+    if (lc === "rejected") {
+      return { label: currentLang === "ar" ? "مرفوضة" : "Rejetée", tone: "border-destructive/30 bg-destructive/5 text-destructive font-bold" };
     }
     return { label: currentLang === "ar" ? "قيد الانتظار" : "En attente", tone: "border-blue-500/30 bg-blue-500/5 text-blue-700 font-bold" };
   };
@@ -208,44 +236,85 @@ export function IngenieurHome() {
         </div>
       </div>
 
-      <div className="grid grid-cols-2 gap-2.5">
+      {/* 6 compteurs de cycle de vie distincts (FR / AR) */}
+      <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
         <button
           type="button"
           onClick={() => navigate({ to: "/recommandations?status=pending" })}
-          className="rounded-2xl border border-blue-500/30 bg-blue-500/5 hover:bg-blue-500/10 hover:border-blue-500/60 p-3.5 text-center shadow-xs transition active:scale-[0.98] cursor-pointer group"
+          className="rounded-2xl border border-blue-500/30 bg-blue-500/5 hover:bg-blue-500/10 p-2.5 text-center shadow-xs transition cursor-pointer"
         >
-          <p className="text-2xl font-black text-blue-700">{pendingCount}</p>
-          <p className="text-[10px] uppercase text-muted-foreground font-bold tracking-wide mt-0.5 flex items-center justify-center gap-1">
-            <span>{t("eng.pending", "En attente")}</span>
-            <ArrowRight className="h-3 w-3 opacity-60 group-hover:translate-x-0.5 transition-transform rtl:rotate-180" />
+          <p className="text-xl font-black text-blue-700">{statusCounts.pending}</p>
+          <p className="text-[10px] font-bold text-muted-foreground mt-0.5">
+            {currentLang === "ar" ? "قيد الانتظار" : "En attente"}
           </p>
         </button>
         <button
           type="button"
           onClick={() => navigate({ to: "/recommandations?status=accepted" })}
-          className="rounded-2xl border border-emerald-500/30 bg-emerald-500/5 hover:bg-emerald-500/10 hover:border-emerald-500/60 p-3.5 text-center shadow-xs transition active:scale-[0.98] cursor-pointer group"
+          className="rounded-2xl border border-emerald-500/30 bg-emerald-500/5 hover:bg-emerald-500/10 p-2.5 text-center shadow-xs transition cursor-pointer"
         >
-          <p className="text-2xl font-black text-emerald-700">{executedCount}</p>
-          <p className="text-[10px] uppercase text-muted-foreground font-bold tracking-wide mt-0.5 flex items-center justify-center gap-1">
-            <span>{t("eng.accepted", "Acceptés (Exécutés)")}</span>
-            <ArrowRight className="h-3 w-3 opacity-60 group-hover:translate-x-0.5 transition-transform rtl:rotate-180" />
+          <p className="text-xl font-black text-emerald-700">{statusCounts.accepted}</p>
+          <p className="text-[10px] font-bold text-muted-foreground mt-0.5">
+            {currentLang === "ar" ? "مقبولة" : "Acceptées"}
+          </p>
+        </button>
+        <button
+          type="button"
+          onClick={() => navigate({ to: "/recommandations?status=accepted" })}
+          className="rounded-2xl border border-violet-500/30 bg-violet-500/5 hover:bg-violet-500/10 p-2.5 text-center shadow-xs transition cursor-pointer"
+        >
+          <p className="text-xl font-black text-violet-700">{statusCounts.scheduled}</p>
+          <p className="text-[10px] font-bold text-muted-foreground mt-0.5">
+            {currentLang === "ar" ? "مبرمجة" : "Programmées"}
+          </p>
+        </button>
+        <button
+          type="button"
+          onClick={() => navigate({ to: "/recommandations?status=accepted" })}
+          className="rounded-2xl border border-teal-500/30 bg-teal-500/5 hover:bg-teal-500/10 p-2.5 text-center shadow-xs transition cursor-pointer"
+        >
+          <p className="text-xl font-black text-teal-700">{statusCounts.partial}</p>
+          <p className="text-[10px] font-bold text-muted-foreground mt-0.5">
+            {currentLang === "ar" ? "منفّذة جزئياً" : "Partielles"}
+          </p>
+        </button>
+        <button
+          type="button"
+          onClick={() => navigate({ to: "/recommandations?status=accepted" })}
+          className="rounded-2xl border border-emerald-600/40 bg-emerald-600/10 hover:bg-emerald-600/15 p-2.5 text-center shadow-xs transition cursor-pointer"
+        >
+          <p className="text-xl font-black text-emerald-800 dark:text-emerald-400">{statusCounts.executed}</p>
+          <p className="text-[10px] font-bold text-muted-foreground mt-0.5">
+            {currentLang === "ar" ? "منفّذة" : "Exécutées"}
+          </p>
+        </button>
+        <button
+          type="button"
+          onClick={() => navigate({ to: "/recommandations" })}
+          className="rounded-2xl border border-destructive/30 bg-destructive/5 hover:bg-destructive/10 p-2.5 text-center shadow-xs transition cursor-pointer"
+        >
+          <p className="text-xl font-black text-destructive">{statusCounts.rejected}</p>
+          <p className="text-[10px] font-bold text-muted-foreground mt-0.5">
+            {currentLang === "ar" ? "مرفوضة" : "Rejetées"}
           </p>
         </button>
       </div>
 
-      <button
-        type="button"
-        onClick={handleResetAllToPending}
-        disabled={resetting}
-        className="mt-2.5 w-full py-2.5 px-3 rounded-2xl border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 text-amber-900 dark:text-amber-200 text-xs font-bold transition flex items-center justify-center gap-2 shadow-xs"
-      >
-        <RotateCcw className={`h-4 w-4 text-amber-700 ${resetting ? "animate-spin" : ""}`} />
-        <span>
-          {currentLang === "ar"
-            ? `🔄 إعادة تعيين جميع التوصيات إلى «قيد الانتظار» (${pendingCount} قيد الانتظار · ${executedCount} مقبولة)`
-            : `🔄 Remettre toutes les recommandations en attente (${pendingCount} en attente · ${executedCount} acceptée)`}
-        </span>
-      </button>
+      {isAdmin && (
+        <button
+          type="button"
+          onClick={handleResetAllToPending}
+          disabled={resetting}
+          className="mt-2.5 w-full py-2.5 px-3 rounded-2xl border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 text-amber-900 dark:text-amber-200 text-xs font-bold transition flex items-center justify-center gap-2 shadow-xs"
+        >
+          <RotateCcw className={`h-4 w-4 text-amber-700 ${resetting ? "animate-spin" : ""}`} />
+          <span>
+            {currentLang === "ar"
+              ? `🔄 إعادة تعيين جميع التوصيات إلى «قيد الانتظار» (${pendingCount} قيد الانتظار · ${acceptedTotalCount} مقبولة)`
+              : `🔄 Remettre toutes les recommandations en attente (${pendingCount} en attente · ${acceptedTotalCount} acceptée(s))`}
+          </span>
+        </button>
+      )}
 
       {/* Raccourci Météo & Climat */}
       <button
@@ -263,7 +332,7 @@ export function IngenieurHome() {
                 {currentLang === "ar" ? "أحوال الطقس والمناخ الفلاحي" : "Météo agricole & Climat"}
               </p>
               <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-sky-500/20 text-sky-700">
-                {currentLang === "ar" ? "عين وسارة" : "Ain Oussera"}
+                {currentLang === "ar" ? "بن نهار — الجلفة" : "Benhar — Djelfa"}
               </span>
             </div>
             <p className="text-[11px] text-muted-foreground mt-0.5">

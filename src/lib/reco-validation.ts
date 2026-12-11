@@ -686,6 +686,7 @@ export async function validateRecommendationAndPurchases({
 
   // 6. Étalement glissant, Horaires dynamiques (Benhar) & Groupements hydrauliques
   let clonedCount = 0;
+  const validationWarnings: string[] = [...darCheck.warnings];
   const isMethodIrrigation = payload.method === "irrigation" || program.kind === "irrigation";
 
   if (targetParcels.length > 0) {
@@ -802,10 +803,15 @@ export async function validateRecommendationAndPurchases({
 
       const scheduledGroups: GroupScheduleItem[] = [];
 
-      // Si phase >= 4 (16 Septembre et après) : arrêt total de la fertigation
+      // Si phase >= 4 (16 Septembre et après) : avertissement explicite mais on génère bien le programme
+      // suite à la validation explicite de l'Administrateur (ne jamais accepter silencieusement sans planifier)
       if (!phaseInfo.fertigationAllowed) {
-        // Aucun programme de fertigation généré après le 15 Septembre
-      } else {
+        validationWarnings.push(
+          `Hors période habituelle de fertigation (${phaseInfo.label}) — programme planifié suite à validation explicite.`
+        );
+      }
+
+      {
         const day2Date = avoidFriday(addDaysDate(plannedStartDate, isHighFreq ? 2 : 3), allowFridayException);
 
         if (nablaraList.length > 0 && redixList.length > 0) {
@@ -1174,7 +1180,7 @@ export async function validateRecommendationAndPurchases({
     clonedCount,
     targetParcelsCount: targetParcels.length,
     isPast,
-    warnings: darCheck.warnings,
+    warnings: validationWarnings,
   };
 }
 

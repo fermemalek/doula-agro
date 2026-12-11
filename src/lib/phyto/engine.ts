@@ -981,14 +981,22 @@ export class PhytosanitaryEngine {
     isSafeNow: boolean;
     remainingDays: number;
   } {
-    const app = new Date(applicationDate);
-    const safeDate = new Date(app.getTime() + phiDays * 24 * 60 * 60 * 1000);
+    const app =
+      typeof applicationDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(applicationDate.trim())
+        ? new Date(`${applicationDate.trim()}T12:00:00`)
+        : new Date(applicationDate);
+    const safeDate = new Date(app.getFullYear(), app.getMonth(), app.getDate() + phiDays, 12, 0, 0);
+    const y = safeDate.getFullYear();
+    const m = String(safeDate.getMonth() + 1).padStart(2, '0');
+    const d = String(safeDate.getDate()).padStart(2, '0');
+    const safeHarvestDate = `${y}-${m}-${d}`;
+
     const now = new Date();
     const diffMs = safeDate.getTime() - now.getTime();
     const remainingDays = Math.max(0, Math.ceil(diffMs / (1000 * 60 * 60 * 24)));
 
     return {
-      safeHarvestDate: safeDate.toISOString().slice(0, 10),
+      safeHarvestDate,
       isSafeNow: remainingDays === 0,
       remainingDays,
     };

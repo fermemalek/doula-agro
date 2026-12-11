@@ -116,14 +116,23 @@ describe("ORDRE MAESTRO 006-D V5 — Non-régression UI réelle (RecommendationF
     cleanup();
   });
 
-  it("Régression 1 (DAR Guide = 7 j et non 198 j) : le vrai PhytoAdvisorModal reçoit plannedDate=2027-06-18 et affiche exactement 7 j avant récolte", async () => {
+  it("Régression 1 (DAR Guide = 7 j et non 198 j) : le vrai PhytoAdvisorModal reçoit plannedDate=2027-06-18, garde le contrôle DAR actif au repos et affiche 7 j en Maturation", async () => {
     openPhytoFormForNablara("2027-06-18");
 
     // Ouvrir le vrai Guide Phytosanitaire
     const guideBtn = screen.getByRole("button", { name: /Guide|Assistant|Conseiller/i });
     fireEvent.click(guideBtn);
 
-    // Le vrai PhytoAdvisorModal doit afficher "7 j" avant récolte (jamais "198 j" basé sur aujourd'hui)
+    // Même hors grossissement/maturation, le contrôle DAR interne reste actif (jamais 198 j)
+    await waitFor(() => {
+      expect(screen.getAllByText(/Première récolte possible après ce passage/i).length).toBeGreaterThan(0);
+    });
+    expect(screen.queryByText(/198 j/i)).not.toBeInTheDocument();
+
+    // En sélectionnant le stade Maturation, le compteur exact "7 j" avant récolte doit s'afficher
+    const maturationBtn = screen.getByRole("button", { name: /Maturation|النضج/i });
+    fireEvent.click(maturationBtn);
+
     await waitFor(() => {
       expect(screen.getByText(/^7 j$/i)).toBeInTheDocument();
     });
@@ -199,5 +208,44 @@ describe("ORDRE MAESTRO 006-D V5 — Non-régression UI réelle (RecommendationF
     // 3. Produit absent du registre fournisseurs -> "Stock inconnu"
     fireEvent.change(phytoSelect, { target: { value: "SCORE" } });
     expect(screen.getByText(/Stock inconnu/i)).toBeInTheDocument();
+  });
+
+  it("Ordre 006-E (Horloge fixe + 2 passages de dates différentes) : compteur, fiche produit ('Première récolte possible après ce passage') et blocage utilisent la même referenceDate", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(new Date("2026-12-09T12:00:00Z"));
+    try {
+      // Passage 1 : 2027-06-18 (7 j avant récolte 2027-06-25)
+      openPhytoFormForNablara("2027-06-18");
+
+      fireEvent.click(screen.getByRole("button", { name: /Guide|Assistant|Conseiller/i }));
+      fireEvent.click(screen.getByRole("button", { name: /Maturation|النضج/i }));
+
+      await waitFor(() => {
+        expect(screen.getByText(/^7 j$/i)).toBeInTheDocument();
+      });
+
+      // Vérifier le libellé explicite et qu'aucune date calculée sur l'horloge système (2026-12-xx) n'apparaît
+      const harvestLabels = screen.getAllByText(/Première récolte possible après ce passage/i);
+      expect(harvestLabels.length).toBeGreaterThan(0);
+      const modalTextP1 = document.body.textContent || "";
+      expect(modalTextP1).toMatch(/2027-06-|2027-07-/);
+      expect(modalTextP1).not.toMatch(/Première récolte possible après ce passage\s*:\s*2026-12-/);
+
+      // Fermer le premier rendu et purger le brouillon localStorage avant d'ouvrir Passage 2 (2027-06-05 -> 20 j avant 2027-06-25)
+      cleanup();
+      localStorage.clear();
+      openPhytoFormForNablara("2027-06-05");
+      fireEvent.click(screen.getByRole("button", { name: /Guide|Assistant|Conseiller/i }));
+      fireEvent.click(screen.getByRole("button", { name: /Grossissement|تضخم/i }));
+
+      await waitFor(() => {
+        expect(screen.getByText(/^20 j$/i)).toBeInTheDocument();
+      });
+      const modalTextP2 = document.body.textContent || "";
+      expect(modalTextP2).toMatch(/Première récolte possible après ce passage\s*:\s*2027-06-/);
+      expect(modalTextP2).not.toMatch(/Première récolte possible après ce passage\s*:\s*2026-12-/);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

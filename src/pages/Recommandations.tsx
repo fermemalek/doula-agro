@@ -411,6 +411,7 @@ function RecommandationsPageContent() {
     let totalTasks = 0;
     let totalPurchases = 0;
     const errors: string[] = [];
+    const collectedWarnings: string[] = [];
 
     try {
       for (const r of recosToRun) {
@@ -433,6 +434,9 @@ function RecommandationsPageContent() {
           successCount++;
           totalTasks += res.clonedCount;
           totalPurchases += res.createdPurchasesCount;
+          if (Array.isArray(res.warnings) && res.warnings.length > 0) {
+            collectedWarnings.push(...res.warnings);
+          }
         } catch (err: any) {
           errors.push(`${r.title}: ${err?.message || "Erreur"}`);
         }
@@ -443,6 +447,10 @@ function RecommandationsPageContent() {
           `${successCount} recommandation(s) ${mode === "execute" ? "validée(s) & exécutée(s)" : "planifiée(s)"} (début ${values.customStartHour} · fert. ${values.customFertIrrigationTime} · eau claire ${values.customPureIrrigationTime}) — ${totalTasks} tâche(s)${totalPurchases > 0 ? `, ${totalPurchases} achat(s) complémentaire(s)` : ", stock Agrimax suffisant"}.`
         );
         setSelectedRecoIds(new Set());
+      }
+      if (collectedWarnings.length > 0) {
+        const uniqueWarnings = Array.from(new Set(collectedWarnings));
+        toast.warning(uniqueWarnings.join("\n"));
       }
       if (errors.length > 0) {
         toast.error(`${errors.length} erreur(s) :\n${errors.join("\n")}`);
@@ -496,7 +504,9 @@ function RecommandationsPageContent() {
     if (r.status === "acceptee") {
       const matchingProgs = allPrograms.filter(p => p.reco_id === r.id || p.payload?.reco_id === r.id);
       if (matchingProgs.length > 0) {
-        const allExecuted = matchingProgs.every(p => p.status === "execute" || p.executedAt !== undefined || p.executed_at !== null);
+        const allExecuted = matchingProgs.every(
+          (p) => p.status === "execute" || Boolean(p.executedAt) || Boolean(p.executed_at)
+        );
         if (allExecuted) {
           return {
             label: isAr ? "منفّذة" : "Exécuté",

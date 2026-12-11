@@ -35,12 +35,12 @@ const SUPABASE_PUBLISHABLE_KEY =
 const tempClient = IS_ISOLATED_TEST_MODE
   ? null
   : createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
-      auth: {
-        persistSession: false,
-        autoRefreshToken: false,
-        detectSessionInUrl: false,
-      },
-    });
+    auth: {
+      persistSession: false,
+      autoRefreshToken: false,
+      detectSessionInUrl: false,
+    },
+  });
 
 /**
  * Génère un identifiant d'authentification déterministe lorsque l'administrateur
@@ -71,7 +71,43 @@ function LoginPage() {
   const [showPassword, setShowPassword] = useState(false);
   const [fullName, setFullName] = useState("");
   const [busy, setBusy] = useState(false);
+  const [magicLinkBusy, setMagicLinkBusy] = useState(false);
+  const [magicLinkSent, setMagicLinkSent] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const handleSendMagicLink = async () => {
+    const trimmed = email.trim().toLowerCase();
+    if (!trimmed || !trimmed.includes("@")) {
+      setErrorMsg("Saisissez votre adresse e-mail complète (ex: nom@domaine.com) pour recevoir un lien de connexion.");
+      return;
+    }
+    setErrorMsg(null);
+    setMagicLinkBusy(true);
+    setMagicLinkSent(false);
+    try {
+      const redirectBase =
+        typeof window !== "undefined"
+          ? `${window.location.origin}${import.meta.env.BASE_URL || "/"}`
+          : undefined;
+      const { error } = await supabase.auth.signInWithOtp({
+        email: trimmed,
+        options: {
+          emailRedirectTo: redirectBase,
+          shouldCreateUser: false,
+        },
+      });
+      if (error) {
+        setErrorMsg(error.message);
+        return;
+      }
+      setMagicLinkSent(true);
+      toast.success("Lien de connexion envoyé par e-mail. Ouvrez-le pour vous connecter sans mot de passe.");
+    } catch (err: any) {
+      setErrorMsg(err?.message || "Impossible d'envoyer le lien de connexion.");
+    } finally {
+      setMagicLinkBusy(false);
+    }
+  };
 
   // Modal de réinitialisation d'urgence de mot de passe
   const [resetModalOpen, setResetModalOpen] = useState(false);
@@ -95,7 +131,7 @@ function LoginPage() {
     setResetting(true);
     try {
       const aliasEmail = buildAuthAlias(cleanUser, newPwd);
-      
+
       // Inscrire l'alias avec ce mot de passe
       await tempClient.auth.signUp({
         email: aliasEmail,
@@ -426,6 +462,24 @@ function LoginPage() {
           <Button type="submit" className="w-full" disabled={busy}>
             {busy ? "…" : mode === "signin" ? "Se connecter" : "Créer le compte"}
           </Button>
+          {mode === "signin" && !IS_ISOLATED_TEST_MODE && (
+            <div className="space-y-1.5 pt-1">
+              <Button
+                type="button"
+                variant="outline"
+                className="w-full text-xs"
+                disabled={busy || magicLinkBusy}
+                onClick={handleSendMagicLink}
+              >
+                {magicLinkBusy ? "Envoi du lien…" : "Recevoir un lien de connexion par e-mail (sans mot de passe)"}
+              </Button>
+              {magicLinkSent && (
+                <p className="text-center text-xs font-medium text-emerald-700 dark:text-emerald-400">
+                  Lien envoyé. Ouvrez le lien reçu par e-mail dans ce navigateur pour vous connecter.
+                </p>
+              )}
+            </div>
+          )}
         </form>
 
         <p className="text-center text-sm text-muted-foreground">

@@ -1,5 +1,6 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import ReactDOM from 'react-dom';
+import { ActiveSubstanceInfoButton } from '@/components/ingenieur/ActiveSubstanceInfoButton';
 import {
   ShieldAlert,
   Sparkles,
@@ -1159,26 +1160,22 @@ export function PhytoAdvisorModal({
 
                     {/* Les 4 bascules de terrain */}
                     <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-2">
-                      {/* Bascule 1 : Pluie imminente (Synchronisée automatiquement avec la météo de la ferme) */}
-                      <button
-                        type="button"
-                        onClick={() => setIsRainExpectedSoon(!isRainExpectedSoon)}
-                        className={`p-2.5 rounded-xl border text-left transition-all flex items-start gap-2.5 relative group ${isRainExpectedSoon
+                      {/* Bloc 1 : Pluie détectée automatiquement (ferme Benhar — Djelfa, sans case manuelle) */}
+                      <div
+                        className={`p-2.5 rounded-xl border text-left transition-all flex items-start gap-2.5 relative ${isRainExpectedSoon
                           ? 'bg-sky-500/15 border-sky-500 text-sky-900 dark:text-sky-200 ring-1 ring-sky-500'
-                          : 'bg-background border-input hover:bg-muted/50 text-muted-foreground'
+                          : 'bg-background border-input text-muted-foreground'
                           }`}
-                        title={isAr ? "انقر للتبديل يدوياً إذا رغبت في تجربة سيناريو آخر" : "Cliquer pour forcer ou modifier manuellement"}
                       >
-                        <CloudRain className={`h-4 w-4 shrink-0 mt-0.5 ${isRainExpectedSoon ? 'text-sky-600 animate-bounce' : 'text-muted-foreground'}`} />
+                        <CloudRain className={`h-4 w-4 shrink-0 mt-0.5 ${isRainExpectedSoon ? 'text-sky-600' : 'text-muted-foreground'}`} />
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center justify-between gap-1">
                             <p className="text-[11px] font-bold leading-tight">
-                              {isAr ? "أمطار مرتقبة (> 20 ملم)" : "Pluie contaminatrice"}
+                              {isAr ? "أمطار المزرعة (آلي)" : "Pluie ferme (auto)"}
                             </p>
-                            {/* Badge de précipitation 48h */}
                             {rainForecast !== null && (
                               <span className={`text-[8.5px] px-1.5 py-0.5 rounded font-mono font-bold leading-none ${rainForecast.isContaminatingRain
-                                ? 'bg-sky-500 text-white'
+                                ? 'bg-sky-600 text-white'
                                 : 'bg-muted text-muted-foreground'
                                 }`}>
                                 {rainForecast.totalMm} mm
@@ -1186,9 +1183,10 @@ export function PhytoAdvisorModal({
                             )}
                           </div>
                           <p className="text-[9px] opacity-80 mt-0.5">
-                            {isAr ? "خطر غسيل المبيد السطحي" : "> 20 mm sous 48h (délavage)"}
+                            {isRainExpectedSoon
+                              ? (isAr ? "خطر غسيل — يُنصح بتأجيل الرش أو التحقق من أجل الجفاف" : "Risque de lessivage — report conseillé selon délai sans pluie")
+                              : (isAr ? "بن نهار — الجلفة (إحداثيات ثابتة)" : "Benhar — Djelfa (coordonnées fixes)")}
                           </p>
-                          {/* Indicateur d'automatisation météo */}
                           <div className="mt-1 flex items-center gap-1 text-[8px]">
                             {isLoadingRain ? (
                               <span className="text-muted-foreground italic flex items-center gap-1">
@@ -1199,13 +1197,13 @@ export function PhytoAdvisorModal({
                                 ⚡ {isAr ? "مكتشف آلياً" : "Détection auto"} : {rainForecast.totalMm} mm / 48h
                               </span>
                             ) : (
-                              <span className="text-muted-foreground opacity-60">
-                                {isAr ? "تحديد يدوي" : "Mode manuel"}
+                              <span className="text-amber-700 dark:text-amber-400 font-semibold">
+                                ⚠️ {isAr ? "بيانات المطر غير متوفرة حالياً" : "Prévision pluie indisponible (hors ligne)"}
                               </span>
                             )}
                           </div>
                         </div>
-                      </button>
+                      </div>
 
                       {/* Bascule 2 : Symptômes visibles */}
                       <button
@@ -1227,40 +1225,36 @@ export function PhytoAdvisorModal({
                         </div>
                       </button>
 
-                      {/* Bascule 3 : Croissance foliaire active (désactivée sur stades sans feuilles) */}
-                      <button
-                        type="button"
-                        disabled={isLeaflessStage}
-                        onClick={() => {
-                          if (!isLeaflessStage) setIsRapidShootsGrowth(!isRapidShootsGrowth);
-                        }}
-                        className={`p-2.5 rounded-xl border text-left transition-all flex items-start gap-2.5 ${isLeaflessStage
-                          ? 'bg-muted/40 border-input text-muted-foreground opacity-50 cursor-not-allowed'
-                          : isRapidShootsGrowth
+                      {/* Bascule 3 : Croissance foliaire active (masquée aux stades incompatibles sans feuilles) */}
+                      {!isLeaflessStage && (
+                        <button
+                          type="button"
+                          onClick={() => setIsRapidShootsGrowth(!isRapidShootsGrowth)}
+                          className={`p-2.5 rounded-xl border text-left transition-all flex items-start gap-2.5 ${isRapidShootsGrowth
                             ? 'bg-emerald-500/15 border-emerald-500 text-emerald-900 dark:text-emerald-200 ring-1 ring-emerald-500'
                             : 'bg-background border-input hover:bg-muted/50 text-muted-foreground'
-                          }`}
-                      >
-                        <Layers className={`h-4 w-4 shrink-0 mt-0.5 ${isRapidShootsGrowth && !isLeaflessStage ? 'text-emerald-600' : 'text-muted-foreground'}`} />
-                        <div className="min-w-0">
-                          <p className="text-[11px] font-bold leading-tight">
-                            {isAr ? "نمو خضري سريع" : "Pousse foliaire rapide"}
-                          </p>
-                          <p className="text-[9px] opacity-80 mt-0.5">
-                            {isLeaflessStage
-                              ? isAr ? "غير منطبق بدون أوراق" : "Inapplicable sans feuilles"
-                              : isAr ? "حماية النموات الجديدة" : "Couvrir les organes néoformés"}
-                          </p>
-                        </div>
-                      </button>
+                            }`}
+                        >
+                          <Layers className={`h-4 w-4 shrink-0 mt-0.5 ${isRapidShootsGrowth ? 'text-emerald-600' : 'text-muted-foreground'}`} />
+                          <div className="min-w-0">
+                            <p className="text-[11px] font-bold leading-tight">
+                              {isAr ? "نمو خضري سريع" : "Pousse foliaire rapide"}
+                            </p>
+                            <p className="text-[9px] opacity-80 mt-0.5">
+                              {isAr ? "حماية النموات الجديدة" : "Couvrir les organes néoformés"}
+                            </p>
+                          </div>
+                        </button>
+                      )}
 
-                      {/* Bascule 4 : Cueillette imminente (DAR toujours actif par date de passage) */}
-                      <div
-                        className={`p-2.5 rounded-xl border text-left transition-all flex flex-col gap-1.5 ${daysBeforeHarvest < 15
-                          ? 'bg-amber-500/15 border-amber-500 text-amber-900 dark:text-amber-200 ring-1 ring-amber-500'
-                          : 'bg-background border-input text-muted-foreground'
-                          }`}
-                      >
+                      {/* Bascule 4 : Date de récolte & DAR affichés uniquement en grossissement / maturation (contrôle interne toujours actif) */}
+                      {(selectedStage === 'grossissement_fruit' || selectedStage === 'maturation') && (
+                        <div
+                          className={`p-2.5 rounded-xl border text-left transition-all flex flex-col gap-1.5 ${daysBeforeHarvest < 15
+                            ? 'bg-amber-500/15 border-amber-500 text-amber-900 dark:text-amber-200 ring-1 ring-amber-500'
+                            : 'bg-background border-input text-muted-foreground'
+                            }`}
+                        >
                         <div className="flex items-start gap-2">
                           <Clock className={`h-4 w-4 shrink-0 mt-0.5 ${daysBeforeHarvest < 15 ? 'text-amber-600' : 'text-muted-foreground'}`} />
                           <div className="min-w-0 flex-1">
@@ -1322,6 +1316,7 @@ export function PhytoAdvisorModal({
                           )}
                         </div>
                       </div>
+                      )}
                     </div>
 
                     {/* Synthèse agronomique & Stratégie Tank Mix */}
@@ -1386,8 +1381,8 @@ export function PhytoAdvisorModal({
                           ? 'bg-indigo-500/10 text-indigo-700 border-indigo-500/30'
                           : 'bg-emerald-500/10 text-emerald-700 border-emerald-500/30';
 
-                        // Date de récolte sécurisée basée sur le DAR effectif (incluant DAR spécial Huile d'Olive 28 j)
-                        const harvestSafety = PhytosanitaryEngine.calculateHarvestSafetyDate(new Date(), effectiveDar);
+                        // Date de récolte sécurisée basée sur la date planifiée du passage (referenceDate) et le DAR effectif
+                        const harvestSafety = PhytosanitaryEngine.calculateHarvestSafetyDate(referenceDate, effectiveDar);
                         const matchingProducts = isAllowed ? getMatchingCommercialProducts(ingredient) : [];
                         const inStockCount = matchingProducts.filter((m) => m.stockQty > 0).length;
                         const isPickerOpen = expandedIngredientId === ingredient.id;
@@ -1406,12 +1401,17 @@ export function PhytoAdvisorModal({
                                   <span className="text-sm font-black text-foreground break-words">
                                     {ingredient.name}
                                   </span>
+                                  <ActiveSubstanceInfoButton
+                                    substanceName={ingredient.name}
+                                    isAr={isAr}
+                                    darOverrideDays={effectiveDar}
+                                  />
                                   <span dir="ltr" className={`inline-block whitespace-nowrap text-[10px] font-black uppercase px-2 py-0.5 rounded-full border ${badgeColor}`}>
                                     {ingredient.codeGroup}
                                   </span>
                                   {isMultiSite && (
                                     <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-700 border border-emerald-500/30 inline-flex items-center gap-1 max-w-full">
-                                      🛡️ {isAr ? "متعدد مواقع التأثير (بدون مقاومة)" : "Multi-site (Immunité anti-résistance)"}
+                                      🛡️ {isAr ? "متعدد المواقع (خطر مقاومة منخفض)" : "Multisite (risque de résistance faible)"}
                                     </span>
                                   )}
                                   <span className="text-[10px] text-muted-foreground font-semibold break-words">
@@ -1428,7 +1428,7 @@ export function PhytoAdvisorModal({
                                   {isSituationallyRecommended && (
                                     <span className="text-[9px] font-bold px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-500/30 inline-flex items-center gap-1">
                                       <Sparkles className="h-3 w-3 text-amber-500 shrink-0" />
-                                      {isAr ? 'مناسب للظروف الحالية' : 'Idéal situation actuelle'}
+                                      {isAr ? 'متوافق وفق المعايير المحلية' : 'Compatible selon critères locaux'}
                                     </span>
                                   )}
                                   {isAllowed && inStockCount > 0 && (
@@ -1616,8 +1616,14 @@ export function PhytoAdvisorModal({
                                 <Clock className={`h-3.5 w-3.5 shrink-0 ${darBlocked ? "text-destructive" : "text-amber-600"}`} />
                                 <span>
                                   <strong>DAR (PHI) :</strong>{" "}
-                                  <span>{isAr ? darLabelAr : darLabelFr}</span>{" "}
-                                  (<span dir="ltr" className="inline-block font-mono">{harvestSafety.safeHarvestDate}</span>)
+                                  <span>{isAr ? darLabelAr : darLabelFr}</span>
+                                  {" · "}
+                                  <span>
+                                    {isAr
+                                      ? "أقرب تاريخ جني ممكن بعد هذا المرور :"
+                                      : "Première récolte possible après ce passage :"}{" "}
+                                    <span dir="ltr" className="inline-block font-mono">{harvestSafety.safeHarvestDate}</span>
+                                  </span>
                                 </span>
                               </div>
                               <div className="flex items-center gap-1.5 text-muted-foreground">

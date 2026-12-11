@@ -283,7 +283,9 @@ export function RecommendationDetailDialog({
     if (r.status === "rejetee") return "Approvisionnement";
     const matchingProgs = allPrograms.filter(p => p.reco_id === r.id || p.payload?.reco_id === r.id);
     if (matchingProgs.length > 0) {
-      const allExecuted = matchingProgs.every(p => p.status === "execute" || p.executedAt !== undefined || p.executed_at !== null);
+      const allExecuted = matchingProgs.every(
+        (p) => p.status === "execute" || Boolean(p.executedAt) || Boolean(p.executed_at)
+      );
       if (allExecuted) {
         return "Exécuté";
       }

@@ -308,9 +308,14 @@ export function TodayView() {
   );
   // Règle métier : les programmes/tâches validés par l'administrateur dont la date est dépassée (< aujourd'hui)
   // sont automatiquement archivés et retirés de la liste active "En retard".
+  // Tous les programmes futurs (>= aujourd'hui) sont affichés dans "Programmes planifiés" (sans coupure à 7 jours),
+  // tandis que le compteur "À venir 7j" conserve la fenêtre glissante de 7 jours.
   const upcomingPrograms = myPrograms
-    .filter((p) => p.scheduled_at && dateOnly(p.scheduled_at) >= today && dateOnly(p.scheduled_at) <= horizon)
+    .filter((p) => p.scheduled_at && dateOnly(p.scheduled_at) >= today)
     .sort((a, b) => (a.scheduled_at ?? "").localeCompare(b.scheduled_at ?? ""));
+  const upcomingPrograms7d = upcomingPrograms.filter(
+    (p) => p.scheduled_at && dateOnly(p.scheduled_at) <= horizon,
+  );
   const archivedPrograms = programs
     .filter(
       (p) =>
@@ -454,7 +459,7 @@ export function TodayView() {
           <p className="text-[11px] font-medium uppercase text-primary/80">Aujourd'hui</p>
         </div>
         <div className="rounded-2xl border bg-card p-3 text-center">
-          <p className="text-2xl font-bold">{upcoming.length + upcomingPrograms.length}</p>
+          <p className="text-2xl font-bold">{upcoming.length + upcomingPrograms7d.length}</p>
           <p className="text-[11px] font-medium uppercase text-muted-foreground">À venir 7j</p>
         </div>
       </section>
