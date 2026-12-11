@@ -1,3 +1,7 @@
+// @vitest-environment jsdom
+// @vitest-environment-options {"url":"https://fermemalek.github.io/doula-agro/"}
+import React from "react";
+import "@testing-library/jest-dom/vitest";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
@@ -31,7 +35,7 @@ describe("Connexion autonome Magic Link PKCE — Parcours complet", () => {
     signInWithOtpMock.mockResolvedValue({ data: {}, error: null });
   });
 
-  it("envoie le lien magique sans mot de passe avec shouldCreateUser: false et le callback BASE_URL (/doula-agro/)", async () => {
+  it("envoie le lien magique sans mot de passe avec shouldCreateUser: false et le callback GitHub Pages (/doula-agro/)", async () => {
     render(
       <MemoryRouter>
         <LoginPage />
@@ -52,7 +56,7 @@ describe("Connexion autonome Magic Link PKCE — Parcours complet", () => {
     expect(callArg.email).toBe("fermemalek@gmail.com");
     expect(callArg.options.shouldCreateUser).toBe(false);
     expect(callArg.options.emailRedirectTo).toBe(
-      `${window.location.origin}${import.meta.env.BASE_URL || "/"}`
+      "https://fermemalek.github.io/doula-agro/"
     );
     expect(screen.getByText(/Lien envoyé/i)).toBeInTheDocument();
   });
