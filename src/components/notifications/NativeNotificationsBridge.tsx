@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { supabase } from "@/integrations/supabase/client";
+import { supabase, IS_ISOLATED_TEST_MODE } from "@/integrations/supabase/client";
 import {
   useReminders,
   isDueToday,
@@ -98,7 +98,7 @@ export function NativeNotificationsBridge() {
 
   // 1b. Enregistrement FCM distant différé (uniquement si google-services.json est présent au build)
   useEffect(() => {
-    if (!session || !role || !isNativePlatform()) return;
+    if (IS_ISOLATED_TEST_MODE || !session || !role || !isNativePlatform()) return;
     const username =
       (session.user?.user_metadata?.username as string | undefined) ||
       session.user?.email ||
@@ -112,7 +112,7 @@ export function NativeNotificationsBridge() {
 
   // 2. Synchronisation cloud + alarmes natives des rappels programmés
   useEffect(() => {
-    if (!session) return;
+    if (IS_ISOLATED_TEST_MODE || !session) return;
     void syncRemindersFromCloud();
   }, [session]);
 
@@ -175,7 +175,7 @@ export function NativeNotificationsBridge() {
 
   // 3. Écoute Supabase Realtime : nouvelle recommandation de l'ingénieur → alerte Exécutant / Admin
   useEffect(() => {
-    if (!session || role === "ingenieur") return;
+    if (IS_ISOLATED_TEST_MODE || !session || role === "ingenieur") return;
     let channel: ReturnType<typeof supabase.channel> | null = null;
     try {
       channel = supabase
