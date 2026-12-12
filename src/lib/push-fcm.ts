@@ -1,6 +1,6 @@
 import { Capacitor } from "@capacitor/core";
 import { PushNotifications } from "@capacitor/push-notifications";
-import { supabase } from "@/integrations/supabase/client";
+import { supabase, IS_ISOLATED_TEST_MODE } from "@/integrations/supabase/client";
 import {
   initUrgentNotifications,
   scheduleCriticalNotification,
@@ -9,6 +9,7 @@ import {
 declare const __HAS_FIREBASE_ANDROID__: boolean | undefined;
 
 export function isFirebaseAndroidConfigured(): boolean {
+  if (IS_ISOLATED_TEST_MODE) return false;
   return typeof __HAS_FIREBASE_ANDROID__ !== "undefined" && Boolean(__HAS_FIREBASE_ANDROID__);
 }
 

@@ -1032,6 +1032,19 @@ export function RecommendationForm({
           };
         }
 
+        // Sécurité opérationnelle : une recommandation validée/programmée (acceptee / transferee)
+        // constitue un engagement opérationnel et ne peut plus être modifiée par l'Ingénieur
+        // (dans les 3 catégories : fertigation, foliaire et phytosanitaire).
+        if (!isAdminRole && (recoToEdit.status === "acceptee" || recoToEdit.status === "transferee")) {
+          setSubmitting(false);
+          toast.error(
+            isAr
+              ? "لا يمكن تعديل توصية معتمدة أو مبرمجة بالفعل (التزام تشغيلي). يرجى نسخها لإنشاء توصية جديدة."
+              : "Modification interdite : cette recommandation est déjà validée ou programmée. Dupliquez-la pour créer une nouvelle prescription."
+          );
+          return;
+        }
+
         const shouldReValidate = effectiveAutoValidate || (isAdminRole && recoToEdit.status === "acceptee");
         const resolvedParcelIds = targetParcels.map((p) => p.id);
 

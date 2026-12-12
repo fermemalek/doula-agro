@@ -1461,6 +1461,7 @@ function RecommandationsPageContent() {
                               <strong>{eq.productName}</strong> ({eq.available} {eq.unit} · {eq.activeIngredient} —{" "}
                               {isAr ? "يرجى التحقق من التركيز" : "vérifier concentration"})
                             </span>
+                            {(displayRole === "admin" || isPending) && (
                             <button
                               type="button"
                               onClick={async (e) => {
@@ -1501,6 +1502,7 @@ function RecommandationsPageContent() {
                             >
                               {isAr ? "استبدال" : "Substituer"}
                             </button>
+                            )}
                           </div>
                         );
                       })}
@@ -1608,6 +1610,7 @@ function RecommandationsPageContent() {
                         <span>{isAr ? "نسخ" : "Dupliquer"}</span>
                       </button>
 
+                      {(displayRole === "admin" || isPending) && (
                       <button
                         type="button"
                         onClick={async (e) => {
@@ -1633,6 +1636,7 @@ function RecommandationsPageContent() {
                         <Trash2 className="h-3.5 w-3.5" />
                         <span className="sm:hidden">{isAr ? "حذف" : "Supprimer"}</span>
                       </button>
+                      )}
                     </div>
                   </div>
                 )}
