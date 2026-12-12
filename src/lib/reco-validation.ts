@@ -2,7 +2,6 @@ import type { Recommendation } from "@/lib/cloud/recommendations";
 import type { Parcel } from "@/data/parcels";
 import {
   type SupplierPurchase,
-  debitProductStock,
   deletePurchasesForReco,
   getSuppliersSnapshot,
   resetAllConsumedQuantities,
@@ -1063,7 +1062,7 @@ export async function validateRecommendationAndPurchases({
                   const doseTotale = parseFloat((doseHa * surface).toFixed(2));
                   const priceUnit = safeParseFloat(it.price);
                   totalCost += doseTotale * priceUnit;
-                  debitProductStock(it.name, doseTotale);
+                  // Planification uniquement : aucun débit physique avant exécution réelle.
                 }
               }
             }
@@ -1180,7 +1179,7 @@ export async function validateRecommendationAndPurchases({
           const hint = String(it.dosage || it.unit || it.note || "").toLowerCase();
           const isPer1000L = hint.includes("1000") || hint.includes("cuve") || hint.includes("hl");
           const doseTotale = parseFloat((isPer1000L ? doseVal * nbCuves : doseVal * surface).toFixed(2));
-          debitProductStock(it.name || it.product, doseTotale);
+          // Planification uniquement : aucun débit physique avant exécution réelle.
         }
 
         const cleanTitle = cleanRecoTitle(reco.title || "Pulvérisation Foliaire");
@@ -1225,7 +1224,7 @@ export async function validateRecommendationAndPurchases({
         if (Array.isArray(program.products)) {
           for (const p of program.products) {
             const parsed = normalizePhytoDoseQuantity(p, sprayVolL, surface);
-            debitProductStock(p.product || p.name, parsed.quantity);
+            // Planification uniquement : aucun débit physique avant exécution réelle.
           }
         }
 
