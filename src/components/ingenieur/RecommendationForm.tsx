@@ -1086,12 +1086,15 @@ export function RecommendationForm({
         const autoBaseTitle = `${cropNames} - ${appDate}`;
         const resolvedParcelIds = targetParcels.map((p) => p.id);
         let totalCreatedPurchases = 0;
+        let createdRecosCount = 0;
 
         for (const presc of selectedPrescriptions) {
           if (presc === "fert_irrigation") {
             for (const progItem of fertPrograms) {
               const activeEntries = progItem.entries.filter(e => e.items.length > 0);
-              if (activeEntries.length === 0) continue;
+              const pureFreqNum = parseFloat(progItem.pureIrrigationFrequency ?? "0") || 0;
+              const isPureWaterOnly = activeEntries.length === 0 && pureFreqNum > 0;
+              if (activeEntries.length === 0 && !isPureWaterOnly) continue;
 
               const totM =
                 progItem.irrigationTime === "1h" ? 60
@@ -1101,29 +1104,31 @@ export function RecommendationForm({
                         : progItem.irrigationTime === "3h" ? 180 : 90;
               const wMin = Math.max(0, totM - progItem.injectionTime - progItem.rinsingTime);
 
-              const currentTitle = `${autoBaseTitle} (${progItem.label || "Irrigation"})`;
+              const currentTitle = isPureWaterOnly
+                ? `${autoBaseTitle} (Eau claire seule)`
+                : `${autoBaseTitle} (${progItem.label || "Irrigation"})`;
               const currentPayload = {
                 method: "irrigation",
                 crop_group: cropGroups,
                 program: {
-                  kind: "fertilisation",
+                  kind: isPureWaterOnly ? "irrigation" : "fertilisation",
                   date: appDate,
                   period: progItem.period || "matin",
-                  label: progItem.label,
-                  frequency: parseFloat(progItem.frequency) || 2,
-                  pureIrrigationFrequency: parseFloat(progItem.pureIrrigationFrequency ?? "1") || 0,
+                  label: isPureWaterOnly ? "Eau claire seule" : progItem.label,
+                  frequency: isPureWaterOnly ? 0 : (parseFloat(progItem.frequency) || 2),
+                  pureIrrigationFrequency: pureFreqNum,
                   pureIrrigationTime: progItem.pureIrrigationTime || "1h30",
-                  irrigationTime: progItem.irrigationTime,
-                  injectionTime: progItem.injectionTime,
-                  rinsingTime: progItem.rinsingTime,
-                  wettingTime: wMin,
+                  irrigationTime: isPureWaterOnly ? (progItem.pureIrrigationTime || "1h30") : progItem.irrigationTime,
+                  injectionTime: isPureWaterOnly ? 0 : progItem.injectionTime,
+                  rinsingTime: isPureWaterOnly ? 0 : progItem.rinsingTime,
+                  wettingTime: isPureWaterOnly ? 0 : wMin,
                   entries: activeEntries,
                   total: 0
                 }
               };
 
               const created = await create.mutateAsync({
-                kind: "fertilisation",
+                kind: isPureWaterOnly ? "irrigation" : "fertilisation",
                 title: currentTitle,
                 comment: comment.trim() || `Recommandation agronomique pour les groupes ${cropGroups.join(", ")}`,
                 parcel_ids: resolvedParcelIds,
@@ -1132,6 +1137,7 @@ export function RecommendationForm({
                 created_at: createdAtIso,
                 status: effectiveAutoValidate ? "acceptee" : "envoyee",
               });
+              createdRecosCount++;
 
               if (effectiveAutoValidate && created) {
                 const res = await validateRecommendationAndPurchases({
@@ -1181,6 +1187,7 @@ export function RecommendationForm({
                 created_at: createdAtIso,
                 status: effectiveAutoValidate ? "acceptee" : "envoyee",
               });
+              createdRecosCount++;
 
               if (effectiveAutoValidate && created) {
                 const res = await validateRecommendationAndPurchases({
@@ -1238,6 +1245,7 @@ export function RecommendationForm({
                 created_at: createdAtIso,
                 status: effectiveAutoValidate ? "acceptee" : "envoyee",
               });
+              createdRecosCount++;
 
               if (effectiveAutoValidate && created) {
                 const res = await validateRecommendationAndPurchases({
@@ -1256,6 +1264,16 @@ export function RecommendationForm({
               }
             }
           }
+        }
+
+        if (createdRecosCount === 0) {
+          setSubmitting(false);
+          toast.error(
+            isAr
+              ? "لم يتم إنشاء أي توصية: أضف منتجاً واحداً على الأقل أو حدّد ريّاً بالماء الصافي."
+              : "Aucune recommandation créée : ajoutez au moins un produit ou définissez un arrosage à l'eau claire."
+          );
+          return;
         }
 
         if (duplicateMode) {
@@ -2337,13 +2355,12 @@ export function RecommendationForm({
                                           )}
                                         </div>
                                         <span
-                                          className={`text-[10px] block font-semibold ${
-                                            stockInfo.status === "unknown"
+                                          className={`text-[10px] block font-semibold ${stockInfo.status === "unknown"
                                               ? "text-muted-foreground"
                                               : stockInfo.qty > 0
                                                 ? "text-emerald-600"
                                                 : "text-amber-600"
-                                          }`}
+                                            }`}
                                         >
                                           {stockInfo.status === "unknown"
                                             ? isAr

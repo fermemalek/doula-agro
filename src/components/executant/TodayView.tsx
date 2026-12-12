@@ -73,9 +73,31 @@ const PRIORITY_STYLES: Record<TaskPriority, string> = {
 function dayLabel() {
   return new Date().toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long" });
 }
+function normalizeDateIso(raw: unknown, fallbackTs?: number): string {
+  const s = String(raw ?? "").trim();
+  if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
+  const fr = s.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+  if (fr) return `${fr[3]}-${fr[2]}-${fr[1]}`;
+  const d = new Date(fallbackTs || Date.now());
+  return isNaN(d.getTime()) ? new Date().toISOString().slice(0, 10) : d.toISOString().slice(0, 10);
+}
+function normalizeStartHour(raw: unknown): string {
+  const s = String(raw ?? "").trim().toLowerCase();
+  const m = s.match(/^(\d{1,2})[:h](\d{2})/);
+  if (!m) return "08:00";
+  const hh = String(Math.min(23, Math.max(0, parseInt(m[1], 10)))).padStart(2, "0");
+  const mm = String(Math.min(59, Math.max(0, parseInt(m[2], 10)))).padStart(2, "0");
+  return `${hh}:${mm}`;
+}
 function fmtDate(iso: string | null) {
   if (!iso) return "";
-  return new Date(iso).toLocaleDateString("fr-FR", { weekday: "short", day: "numeric", month: "short" });
+  const datePart = String(iso).slice(0, 10);
+  const m = datePart.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  const d = m
+    ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 12, 0, 0)
+    : new Date(iso);
+  if (isNaN(d.getTime())) return datePart || "";
+  return d.toLocaleDateString("fr-FR", { weekday: "short", day: "numeric", month: "short" });
 }
 function dateOnly(iso: string | null): string {
   return (iso ?? "").slice(0, 10);
@@ -227,8 +249,8 @@ export function TodayView() {
     const mergeLocal = (localArr: any[], kind: string) => {
       for (const item of localArr) {
         if (!list.some((p) => p.id === item.id)) {
-          const date = item.date || new Date(item.createdAt || Date.now()).toISOString().slice(0, 10);
-          const startHour = item.dateStartHour || item.startHour || "08:00";
+          const date = normalizeDateIso(item.date, item.createdAt);
+          const startHour = normalizeStartHour(item.dateStartHour || item.startHour);
           const scheduled_at = `${date}T${startHour}:00`;
 
           list.push({
