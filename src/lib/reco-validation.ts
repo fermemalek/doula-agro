@@ -693,8 +693,44 @@ export async function validateRecommendationAndPurchases({
     return { createdPurchasesCount: 0, clonedCount, targetParcelsCount: targetParcels.length, isPast, warnings: [] };
   }
 
+  // Calculer la date phytosanitaire définitive avant toute écriture ou débit.
+  let finalPhytoDate: string | undefined;
+  if (reco.kind === "phytosanitaire") {
+    const titleLower = (reco.title || "").toLowerCase();
+    let scheduledPhytoDate = addDaysDate(plannedStartDate, 2); // J+3 par défaut
+
+    if (titleLower.includes("traitement 2") || titleLower.includes("fluxapyroxad")) {
+      scheduledPhytoDate = addDaysDate(plannedStartDate, 7); // +7j après Traitement 1
+    }
+
+    const existingPulvRecordsFarm = getAllModuleRecordsSnapshot("pulverisation");
+    const existingPhytoRecordsFarm = getAllModuleRecordsSnapshot("phytosanitaire");
+    const farmSprayBusyDates = new Set([
+      ...existingPulvRecordsFarm
+        .filter((r: any) => r.reco_id !== reco.id && typeof r.date === "string")
+        .map((r: any) => String(r.date).slice(0, 10)),
+      ...existingPhytoRecordsFarm
+        .filter((r: any) => r.reco_id !== reco.id && typeof r.date === "string")
+        .map((r: any) => String(r.date).slice(0, 10)),
+    ]);
+
+    scheduledPhytoDate = avoidFriday(scheduledPhytoDate);
+    let phytoSafety = 0;
+    while (phytoSafety < 14) {
+      if (!isFridayDate(scheduledPhytoDate) && !farmSprayBusyDates.has(scheduledPhytoDate)) break;
+      scheduledPhytoDate = addDaysDate(scheduledPhytoDate, 1);
+      phytoSafety++;
+    }
+
+
+    if (isFridayDate(scheduledPhytoDate) || farmSprayBusyDates.has(scheduledPhytoDate)) {
+      throw new Error("Aucun créneau phytosanitaire compatible trouvé.");
+    }
+    finalPhytoDate = scheduledPhytoDate;
+  }
+
   // 1. Contrôles de sécurité réglementaire (DAR)
-  const darCheck = checkDARCompliance(reco, targetParcels, plannedStartDate);
+  const darCheck = checkDARCompliance(reco, targetParcels, finalPhytoDate ?? plannedStartDate);
   if (!darCheck.isCompliant && !options.forceBypassDAR) {
     throw new Error(
       `Validation bloquée pour non-respect du DAR :\n${darCheck.blockingErrors.join("\n")}`
@@ -1175,31 +1211,7 @@ export async function validateRecommendationAndPurchases({
       // Correction 1 : 1× UNIQUE par recommandation (sauf Traitement 2 explicite ex. Fluxapyroxad +7j)
       // Correction 2 : Protection du Vendredi
       // Correction 4 : Contrainte "1 seul pulvérisateur" ferme entière (jamais le même jour qu'un Foliaire)
-      const titleLower = (reco.title || "").toLowerCase();
-      let scheduledPhytoDate = addDaysDate(plannedStartDate, 2); // J+3 par défaut
-
-      if (titleLower.includes("traitement 2") || titleLower.includes("fluxapyroxad")) {
-        scheduledPhytoDate = addDaysDate(plannedStartDate, 7); // +7j après Traitement 1
-      }
-
-      const existingPulvRecordsFarm = getAllModuleRecordsSnapshot("pulverisation");
-      const existingPhytoRecordsFarm = getAllModuleRecordsSnapshot("phytosanitaire");
-      const farmSprayBusyDates = new Set([
-        ...existingPulvRecordsFarm
-          .filter((r: any) => r.reco_id !== reco.id && typeof r.date === "string")
-          .map((r: any) => String(r.date).slice(0, 10)),
-        ...existingPhytoRecordsFarm
-          .filter((r: any) => r.reco_id !== reco.id && typeof r.date === "string")
-          .map((r: any) => String(r.date).slice(0, 10)),
-      ]);
-
-      scheduledPhytoDate = avoidFriday(scheduledPhytoDate);
-      let phytoSafety = 0;
-      while (phytoSafety < 14) {
-        if (!isFridayDate(scheduledPhytoDate) && !farmSprayBusyDates.has(scheduledPhytoDate)) break;
-        scheduledPhytoDate = addDaysDate(scheduledPhytoDate, 1);
-        phytoSafety++;
-      }
+      const scheduledPhytoDate = finalPhytoDate!;
 
       // Heure de commencement confirmée par l'utilisateur (ou 15:00 par défaut pour Phytosanitaire)
       const phytoStartHour = options.customStartHour || "15:00";
