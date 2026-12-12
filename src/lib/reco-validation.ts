@@ -625,6 +625,58 @@ export async function validateRecommendationAndPurchases({
   // Démarrage officiel à J+1
   const plannedStartDate = addDaysDate(recoDate, 1);
 
+  // Irrigation autonome : aucun intrant, aucun achat ni débit de stock.
+  // Construire les passages avant de confirmer l'acceptation.
+  if (targetParcels.length === 0) {
+    throw new Error("Validation impossible : aucune parcelle cible.");
+  }
+  if (String(reco.kind) === "irrigation") {
+    const rawDuration = options.customPureIrrigationTime || program.duration || program.irrigationTime || payload.duration;
+    const durationText = String(rawDuration ?? "").trim().replace(",", ".");
+    if (!/^(?:\d+(?:\.\d+)?|\d+\s*h\s*\d*)$/i.test(durationText)) {
+      throw new Error("Durée d'irrigation manquante ou invalide.");
+    }
+    const minutes = parseDurationToMinutes(durationText);
+    if (!Number.isFinite(minutes) || minutes <= 0 || minutes > 1440) {
+      throw new Error("Durée d'irrigation invalide.");
+    }
+    const frequency = Number.parseInt(String(program.frequency || payload.frequency || "1"), 10);
+    if (!Number.isInteger(frequency) || frequency < 1 || frequency > 7) {
+      throw new Error("Fréquence d'irrigation invalide.");
+    }
+    const start = options.markAsExecutedIfPast ? recoDate : plannedStartDate < todayStr ? todayStr : plannedStartDate;
+    const dates = options.scheduledDates?.length
+      ? [...new Set(options.scheduledDates)]
+      : Array.from({ length: frequency }, (_, i) => addDaysDate(start, Math.floor(i * 7 / frequency)));
+    if (dates.length !== frequency || dates.some(d => !/^\d{4}-\d{2}-\d{2}$/.test(d) || (!options.markAsExecutedIfPast && d < todayStr))) {
+      throw new Error("Dates d'irrigation incompatibles avec la fréquence prescrite.");
+    }
+    const hour = options.customStartHour || program.dateStartHour || program.startHour || "06:00";
+    if (!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(hour)) {
+      throw new Error("Heure d'irrigation invalide.");
+    }
+    let clonedCount = 0;
+    for (const date of dates) {
+      for (const parcel of targetParcels) {
+        addModuleRecord(parcel.id, "irrigation", {
+          ...program,
+          label: reco.title || "Eau claire seule",
+          reco_id: reco.id,
+          date,
+          mode: "date",
+          dateStartHour: hour,
+          duration: String(minutes / 60),
+          total: 0,
+          status: options.markAsExecutedIfPast ? "execute" : "planifie",
+          ...(options.markAsExecutedIfPast ? { executedAt: date, executed_at: date } : {}),
+        });
+        clonedCount++;
+      }
+    }
+    await acceptReco(reco.id);
+    return { createdPurchasesCount: 0, clonedCount, targetParcelsCount: targetParcels.length, isPast, warnings: [] };
+  }
+
   // 1. Contrôles de sécurité réglementaire (DAR)
   const darCheck = checkDARCompliance(reco, targetParcels, plannedStartDate);
   if (!darCheck.isCompliant && !options.forceBypassDAR) {
