@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { supabase } from "@/integrations/supabase/client";
+import { supabase, IS_ISOLATED_TEST_MODE } from "@/integrations/supabase/client";
 import { useRealtimeInvalidate } from "./realtime";
 import { deletePurchasesForReco } from "@/lib/suppliers-store";
 import { sendRemotePushAlert } from "@/lib/push-fcm";
@@ -93,6 +93,27 @@ export function cleanRecoTitle(title: string | null | undefined): string {
   return s.trim();
 }
 
+const ISOLATED_RECOS_KEY = "doula-isolated-recommendations-v1";
+
+function readIsolatedRecos(): Recommendation[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = localStorage.getItem(ISOLATED_RECOS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as Recommendation[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeIsolatedRecos(list: Recommendation[]) {
+  if (typeof window === "undefined") return;
+  try {
+    localStorage.setItem(ISOLATED_RECOS_KEY, JSON.stringify(list));
+  } catch { }
+}
+
 export function useRecommendations() {
   useRealtimeInvalidate("rt-recommendations", "recommendations", [KEY]);
   useRealtimeInvalidate("rt-deleted-recos", "supplier_purchases", [KEY]);
@@ -100,6 +121,17 @@ export function useRecommendations() {
   return useQuery({
     queryKey: KEY,
     queryFn: async (): Promise<Recommendation[]> => {
+      if (IS_ISOLATED_TEST_MODE) {
+        const localDeletedIds = getLocalDeletedRecoIds();
+        const overrides = getRecoStatusOverrides();
+        return readIsolatedRecos()
+          .filter((r) => r && !localDeletedIds.has(r.id))
+          .map((r) => ({
+            ...r,
+            status: overrides[r.id] || r.status || "envoyee",
+          }));
+      }
+
       // 1. Lire toutes les recommandations depuis Supabase
       const { data, error } = await supabase.from("recommendations")
         .select("*")
@@ -315,6 +347,33 @@ export function useRecommendationActions() {
 
   const create = useMutation({
     mutationFn: async (input: CreateRecommendationInput) => {
+      if (IS_ISOLATED_TEST_MODE) {
+        const newId = crypto.randomUUID();
+        const isolatedUserId =
+          (typeof window !== "undefined" && localStorage.getItem("doula-last-user-id")) ||
+          "00000000-0000-4000-8000-000000000002";
+        const newRecord: Recommendation = {
+          id: newId,
+          farm_id: "00000000-0000-0000-0000-000000000001",
+          kind: input.kind,
+          title: input.title,
+          comment: input.comment ?? null,
+          parcel_ids: input.parcel_ids,
+          payload: input.payload ?? {},
+          photo_urls: input.photo_urls ?? [],
+          status: input.status || "envoyee",
+          created_by: isolatedUserId,
+          created_at: input.created_at || new Date().toISOString(),
+          reviewed_by: null,
+          reviewed_at: null,
+          transferred_record_id: null,
+        } as Recommendation;
+        const nextList = [newRecord, ...readIsolatedRecos()];
+        writeIsolatedRecos(nextList);
+        qc.setQueryData<Recommendation[]>(KEY, nextList);
+        return newRecord;
+      }
+
       const { data: { session: __s } } = await supabase.auth.getSession(); const u = { user: __s?.user ?? null };
       if (!u.user) throw new Error("Non authentifié");
       const newId = crypto.randomUUID();
