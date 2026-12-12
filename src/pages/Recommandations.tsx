@@ -544,11 +544,13 @@ function RecommandationsPageContent() {
   };
 
   function handleDeleteAll() {
+    if (displayRole !== "admin") return;
     setDeleteLinkedParcelPhyto(true);
     setDeleteAllDialogOpen(true);
   }
 
   async function confirmDeleteAll() {
+    if (displayRole !== "admin") return;
     setDeleteAllDialogOpen(false);
     setDeletingAll(true);
     try {
@@ -618,6 +620,7 @@ function RecommandationsPageContent() {
   }
 
   async function handleResetHistory() {
+    if (displayRole !== "admin") return;
     if (!window.confirm("Voulez-vous réinitialiser TOUT l'historique d'application des recommandations ? Les programmes exécutés et achats automatiques seront effacés, et toutes les recommandations repasseront au statut 'Envoyée'.")) return;
     setResettingHistory(true);
     try {
@@ -874,7 +877,7 @@ function RecommandationsPageContent() {
                     : isAr ? "استيراد Excel" : "Importer Excel"}
                 </button>
               )}
-              {list.length > 0 && (
+              {displayRole === "admin" && list.length > 0 && (
                 <>
                   <button
                     onClick={handleResetHistory}
