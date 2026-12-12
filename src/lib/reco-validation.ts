@@ -631,29 +631,45 @@ export async function validateRecommendationAndPurchases({
     throw new Error("Validation impossible : aucune parcelle cible.");
   }
   if (String(reco.kind) === "irrigation") {
-    const rawDuration = options.customPureIrrigationTime || program.duration || program.irrigationTime || payload.duration;
+    const explicitIds = Array.isArray(reco.parcel_ids) ? [...new Set(reco.parcel_ids)] : [];
+    if (!explicitIds.length || explicitIds.some(id => !targetParcels.some(p => p.id === id))) {
+      throw new Error("Irrigation : sélectionner explicitement des parcelles valides.");
+    }
+    const rawDuration = options.customPureIrrigationTime || program.pureIrrigationTime || program.duration || program.irrigationTime || payload.duration;
     const durationText = String(rawDuration ?? "").trim().replace(",", ".");
-    if (!/^(?:\d+(?:\.\d+)?|\d+\s*h\s*\d*)$/i.test(durationText)) {
+    if (!/^(?:\d+(?:\.\d+)?|\d+\s*h\s*(?:[0-5]?\d)?)$/i.test(durationText)) {
       throw new Error("Durée d'irrigation manquante ou invalide.");
     }
     const minutes = parseDurationToMinutes(durationText);
     if (!Number.isFinite(minutes) || minutes <= 0 || minutes > 1440) {
       throw new Error("Durée d'irrigation invalide.");
     }
-    const frequency = Number.parseInt(String(program.frequency || payload.frequency || "1"), 10);
+    const frequency = Number(program.pureIrrigationFrequency ?? payload.pureIrrigationFrequency ?? program.frequency ?? payload.frequency);
     if (!Number.isInteger(frequency) || frequency < 1 || frequency > 7) {
       throw new Error("Fréquence d'irrigation invalide.");
     }
+    const validDate = (d: string) => {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) return false;
+      const parsed = new Date(d + "T12:00:00Z");
+      return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === d;
+    };
+    if (!validDate(recoDate)) throw new Error("Date de recommandation invalide.");
+    if (options.markAsExecutedIfPast && !isPast) throw new Error("Exécution historique réservée aux dates passées.");
     const start = options.markAsExecutedIfPast ? recoDate : plannedStartDate < todayStr ? todayStr : plannedStartDate;
+    const end = addDaysDate(start, 6);
     const dates = options.scheduledDates?.length
       ? [...new Set(options.scheduledDates)]
       : Array.from({ length: frequency }, (_, i) => addDaysDate(start, Math.floor(i * 7 / frequency)));
-    if (dates.length !== frequency || dates.some(d => !/^\d{4}-\d{2}-\d{2}$/.test(d) || (!options.markAsExecutedIfPast && d < todayStr))) {
-      throw new Error("Dates d'irrigation incompatibles avec la fréquence prescrite.");
+    if (dates.length !== frequency || dates.some(d => !validDate(d) || d < start || d > end || (options.markAsExecutedIfPast && d >= todayStr))) {
+      throw new Error("Dates d'irrigation incompatibles avec la fenêtre de sept jours et la fréquence prescrite.");
     }
     const hour = options.customStartHour || program.dateStartHour || program.startHour || "06:00";
     if (!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(hour)) {
       throw new Error("Heure d'irrigation invalide.");
+    }
+    const existing = getAllModuleRecordsSnapshot("irrigation");
+    if (existing.some((r: any) => r.reco_id === reco.id)) {
+      throw new Error("Irrigation déjà enregistrée : contrôler les passages existants avant toute relance.");
     }
     let clonedCount = 0;
     for (const date of dates) {
