@@ -444,9 +444,15 @@ export function useSuppliers(): SupplierPurchase[] {
  * Débite une quantité consommée du stock en méthode FIFO.
  */
 export function debitProductStock(productName: string, quantityToDebit: number) {
+  if (!Number.isFinite(quantityToDebit) || quantityToDebit <= 0) return;
   const matches = purchases.filter(
     (p) => matchProductName(p.productName, productName) && p.quantity > p.consumed
   );
+
+  const availableTotal = matches.reduce((sum, p) => sum + Math.max(0, p.quantity - p.consumed), 0);
+  if (availableTotal + 1e-8 < quantityToDebit) {
+    throw new Error("Stock insuffisant pour " + productName + " : débit refusé.");
+  }
 
   matches.sort((a, b) => a.purchaseDate.localeCompare(b.purchaseDate));
 
@@ -467,16 +473,6 @@ export function debitProductStock(productName: string, quantityToDebit: number) 
     }
   }
 
-  if (remainingToDebit > 0) {
-    const fallback = purchases.find((p) => matchProductName(p.productName, productName));
-    if (fallback) {
-      const idx = purchases.findIndex((p) => p.id === fallback.id);
-      if (idx >= 0) {
-        purchases[idx].consumed = parseFloat((purchases[idx].consumed + remainingToDebit).toFixed(2));
-        updatedPurchases.push({ id: fallback.id, consumed: purchases[idx].consumed });
-      }
-    }
-  }
 
   purchases = [...purchases];
   persist();
