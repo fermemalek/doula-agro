@@ -175,7 +175,7 @@ export function NativeNotificationsBridge() {
 
   // 3. Écoute Supabase Realtime : nouvelle recommandation de l'ingénieur → alerte Exécutant / Admin
   useEffect(() => {
-    if (!session || role === "ingenieur") return;
+    if (IS_ISOLATED_TEST_MODE || !session || role === "ingenieur") return;
     let channel: ReturnType<typeof supabase.channel> | null = null;
     try {
       channel = supabase

@@ -87,7 +87,9 @@ function LoginPage() {
     try {
       const redirectBase =
         typeof window !== "undefined"
-          ? `${window.location.origin}${import.meta.env.BASE_URL || "/"}`
+          ? (window.location.hostname === "fermemalek.github.io"
+              ? `${window.location.origin}/doula-agro/`
+              : new URL(".", window.location.href).href)
           : undefined;
       const { error } = await supabase.auth.signInWithOtp({
         email: trimmed,
