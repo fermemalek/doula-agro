@@ -99,6 +99,32 @@ function fmtDate(iso: string | null) {
   if (isNaN(d.getTime())) return datePart || "";
   return d.toLocaleDateString("fr-FR", { weekday: "short", day: "numeric", month: "short" });
 }
+// Les anciens horaires du payload sont déjà exprimés à l'heure de Benhar.
+function irrigationSchedule(payload: unknown, scheduledAt: string | null): string {
+  const p = (payload ?? {}) as Record<string, unknown>;
+  const raw = String(p.dateStartHour ?? p.startHour ?? "");
+  const match = raw.match(/^(\d{1,2})[:h]([0-5]\d)$/);
+  let start = match && Number(match[1]) < 24
+    ? Number(match[1]) * 60 + Number(match[2]) : null;
+  if (start === null && scheduledAt) {
+    if (/(?:Z|[+-]\d{2}:?\d{2})$/i.test(scheduledAt)) {
+      const d = new Date(scheduledAt);
+      if (Number.isFinite(d.getTime())) {
+        const parts = new Intl.DateTimeFormat("fr-FR", {timeZone:"Africa/Algiers",hour:"2-digit",minute:"2-digit",hourCycle:"h23"}).formatToParts(d);
+        start = Number(parts.find(x => x.type === "hour")?.value) * 60 + Number(parts.find(x => x.type === "minute")?.value);
+      }
+    } else {
+      const m = scheduledAt.match(/T([01]\d|2[0-3]):([0-5]\d)/);
+      if (m) start = Number(m[1]) * 60 + Number(m[2]);
+    }
+  }
+  const duration = Number(p.durationMinutes ?? Number(p.duration) * 60);
+  const fmt = (n: number) => String(Math.floor(n / 60) % 24).padStart(2,"0") + ":" + String(n % 60).padStart(2,"0");
+  if (start === null || !Number.isFinite(start)) return "Horaire non renseigné";
+  if (!Number.isFinite(duration) || duration <= 0 || duration > 1440) return fmt(start) + " · Durée non renseignée";
+  const mins = Math.round(duration);
+  return fmt(start) + "–" + fmt(start + mins) + (start + mins >= 1440 ? " (J+1)" : "") + " · " + mins + " min";
+}
 function dateOnly(iso: string | null): string {
   return (iso ?? "").slice(0, 10);
 }
@@ -660,6 +686,7 @@ export function TodayView() {
                       <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
                         <span>{fmtDate(p.scheduled_at)}</span>
                         <span>· {parcelName(p.parcel_id) || p.parcel_id}</span>
+                        {p.kind === "irrigation" && <span className="basis-full font-medium text-foreground">{irrigationSchedule(p.payload, p.scheduled_at)} · Eau claire</span>}
                       </div>
                       {(p.kind === "pulverisation" || p.kind === "phytosanitaire") && (p.payload as any)?.tankRinseAlert && (
                         <div
