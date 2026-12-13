@@ -110,9 +110,9 @@ export function checkTankRinseRequirement(
 
   const recoDate = String(
     payload?.program?.date ||
-      payload?.date ||
-      (reco.title || "").match(/(\d{4}-\d{2}-\d{2})/)?.[1] ||
-      "9999-12-31"
+    payload?.date ||
+    (reco.title || "").match(/(\d{4}-\d{2}-\d{2})/)?.[1] ||
+    "9999-12-31"
   ).slice(0, 10);
 
   // Trouver la dernière pulvérisation ferme entière (toutes espèces confondues) antérieure ou la plus récente
@@ -476,9 +476,9 @@ export function isOneOffReco(r: Recommendation): boolean {
   // BUG 4 — GZB (Stimulateur Racinaire) sur Redix 25 (28/05) = strictement 1× UNIQUE (jamais répété chaque semaine)
   const entriesText = Array.isArray(prog.entries)
     ? prog.entries
-        .flatMap((e: any) => (e.items || []).map((it: any) => String(it.name || "")))
-        .join(" ")
-        .toLowerCase()
+      .flatMap((e: any) => (e.items || []).map((it: any) => String(it.name || "")))
+      .join(" ")
+      .toLowerCase()
     : "";
   const isGzbOnly =
     (titleLower.includes("gzb") || entriesText.includes("gzb") || entriesText.includes("stimulateur racinaire")) &&
@@ -702,27 +702,10 @@ export async function validateRecommendationAndPurchases({
       scheduledPhytoDate = addDaysDate(plannedStartDate, 7); // +7j après Traitement 1
     }
 
-    const existingPulvRecordsFarm = getAllModuleRecordsSnapshot("pulverisation");
-    const existingPhytoRecordsFarm = getAllModuleRecordsSnapshot("phytosanitaire");
-    const farmSprayBusyDates = new Set([
-      ...existingPulvRecordsFarm
-        .filter((r: any) => r.reco_id !== reco.id && typeof r.date === "string")
-        .map((r: any) => String(r.date).slice(0, 10)),
-      ...existingPhytoRecordsFarm
-        .filter((r: any) => r.reco_id !== reco.id && typeof r.date === "string")
-        .map((r: any) => String(r.date).slice(0, 10)),
-    ]);
-
+    // Deux pulvérisations successives dans une même journée sont autorisées
+    // (selon durée, préparation et nettoyage du matériel). Seule la protection du Vendredi reste active.
     scheduledPhytoDate = avoidFriday(scheduledPhytoDate);
-    let phytoSafety = 0;
-    while (phytoSafety < 14) {
-      if (!isFridayDate(scheduledPhytoDate) && !farmSprayBusyDates.has(scheduledPhytoDate)) break;
-      scheduledPhytoDate = addDaysDate(scheduledPhytoDate, 1);
-      phytoSafety++;
-    }
-
-
-    if (isFridayDate(scheduledPhytoDate) || farmSprayBusyDates.has(scheduledPhytoDate)) {
+    if (isFridayDate(scheduledPhytoDate)) {
       throw new Error("Aucun créneau phytosanitaire compatible trouvé.");
     }
     finalPhytoDate = scheduledPhytoDate;
@@ -730,61 +713,54 @@ export async function validateRecommendationAndPurchases({
 
   let finalFoliarDate: string | undefined;
   if (reco.kind === "fertilisation" && !(payload.method === "irrigation" || program.kind === "irrigation")) {
-      const titleLower = (reco.title || "").toLowerCase();
-      let scheduledFoliarDate = addDaysDate(plannedStartDate, 1); // J+2 par défaut
+    const titleLower = (reco.title || "").toLowerCase();
+    let scheduledFoliarDate = addDaysDate(plannedStartDate, 1); // J+2 par défaut
 
-      const isPulv2 =
-        titleLower.includes("pulvérisation 2") ||
-        titleLower.includes("pulverisation 2") ||
-        titleLower.includes("passage 2");
+    const isPulv2 =
+      titleLower.includes("pulvérisation 2") ||
+      titleLower.includes("pulverisation 2") ||
+      titleLower.includes("passage 2");
 
-      if (isPulv2) {
-        scheduledFoliarDate = addDaysDate(plannedStartDate, 4); // J+5 (écart minimum de 3 jours calendaires garanti : 5 - 2 = 3j)
+    if (isPulv2) {
+      scheduledFoliarDate = addDaysDate(plannedStartDate, 4); // J+5 (écart minimum de 3 jours calendaires garanti : 5 - 2 = 3j)
+    }
+
+    // Respect strict des dates personnalisées fournies avec garantie de l'écart de 3 jours calendaires
+    if (options.scheduledDates && options.scheduledDates.length > 0) {
+      if (isPulv2 && options.scheduledDates.length >= 2) {
+        const d1 = options.scheduledDates[0];
+        const d2 = options.scheduledDates[1];
+        const minD2 = addDaysDate(d1, 3);
+        scheduledFoliarDate = d2 < minD2 ? minD2 : d2;
+      } else if (!isPulv2) {
+        scheduledFoliarDate = options.scheduledDates[0];
       }
+    }
 
-      // Respect strict des dates personnalisées fournies avec garantie de l'écart de 3 jours calendaires
-      if (options.scheduledDates && options.scheduledDates.length > 0) {
-        if (isPulv2 && options.scheduledDates.length >= 2) {
-          const d1 = options.scheduledDates[0];
-          const d2 = options.scheduledDates[1];
-          const minD2 = addDaysDate(d1, 3);
-          scheduledFoliarDate = d2 < minD2 ? minD2 : d2;
-        } else if (!isPulv2) {
-          scheduledFoliarDate = options.scheduledDates[0];
-        }
-      }
+    // Sécurité :
+    // - Protection du Vendredi (VENDREDI REPOS)
+    // - Écart >= 3 jours calendaires entre deux pulvérisations foliaires sur la même parcelle
+    // (Deux pulvérisations successives le même jour sur la ferme sont autorisées selon préparation/nettoyage)
+    const existingPulvRecords = getAllModuleRecordsSnapshot("pulverisation");
+    const targetIdsSet = new Set(targetParcels.map((p) => p.id));
+    const existingPulvDates = existingPulvRecords
+      .filter((r: any) => targetIdsSet.has(r.parcelId) && r.reco_id !== reco.id && typeof r.date === "string")
+      .map((r: any) => String(r.date).slice(0, 10));
 
-      // Sécurité Corrections 2 & 4 :
-      // - Protection du Vendredi (VENDREDI REPOS)
-      // - Contrainte "1 seul pulvérisateur" à l'échelle de toute la ferme (jamais Foliaire et Phyto le même jour)
-      // - Écart >= 3 jours calendaires entre deux pulvérisations foliaires sur la même parcelle
-      const existingPulvRecords = getAllModuleRecordsSnapshot("pulverisation");
-      const existingPhytoRecords = getAllModuleRecordsSnapshot("phytosanitaire");
-      const targetIdsSet = new Set(targetParcels.map((p) => p.id));
-      const existingPulvDates = existingPulvRecords
-        .filter((r: any) => targetIdsSet.has(r.parcelId) && r.reco_id !== reco.id && typeof r.date === "string")
-        .map((r: any) => String(r.date).slice(0, 10));
-      const farmPhytoDates = new Set(
-        [...existingPhytoRecords, ...existingPulvRecords]
-          .filter((r: any) => r.reco_id !== reco.id && typeof r.date === "string")
-          .map((r: any) => String(r.date).slice(0, 10))
-      );
+    scheduledFoliarDate = avoidFriday(scheduledFoliarDate);
+    let pulvSafety = 0;
+    while (pulvSafety < 14) {
+      const isFri = isFridayDate(scheduledFoliarDate);
+      const hasTooClosePulv = existingPulvDates.some((d) => Math.abs(diffDaysDate(d, scheduledFoliarDate)) < 3);
+      if (!isFri && !hasTooClosePulv) break;
+      scheduledFoliarDate = addDaysDate(scheduledFoliarDate, hasTooClosePulv ? 3 : 1);
+      pulvSafety++;
+    }
 
-      scheduledFoliarDate = avoidFriday(scheduledFoliarDate);
-      let pulvSafety = 0;
-      while (pulvSafety < 14) {
-        const isFri = isFridayDate(scheduledFoliarDate);
-        const hasFarmPhyto = farmPhytoDates.has(scheduledFoliarDate);
-        const hasTooClosePulv = existingPulvDates.some((d) => Math.abs(diffDaysDate(d, scheduledFoliarDate)) < 3);
-        if (!isFri && !hasFarmPhyto && !hasTooClosePulv) break;
-        scheduledFoliarDate = addDaysDate(scheduledFoliarDate, hasTooClosePulv ? 3 : 1);
-        pulvSafety++;
-      }
-
-      if (isFridayDate(scheduledFoliarDate) || farmPhytoDates.has(scheduledFoliarDate) || existingPulvDates.some(d => Math.abs(diffDaysDate(d, scheduledFoliarDate)) < 3)) {
-        throw new Error("Aucun créneau foliaire compatible avec le pulvérisateur disponible.");
-      }
-      finalFoliarDate = scheduledFoliarDate;
+    if (isFridayDate(scheduledFoliarDate) || existingPulvDates.some(d => Math.abs(diffDaysDate(d, scheduledFoliarDate)) < 3)) {
+      throw new Error("Aucun créneau foliaire compatible trouvé.");
+    }
+    finalFoliarDate = scheduledFoliarDate;
   }
 
   // 1. Contrôles de sécurité réglementaire (DAR)
