@@ -1,4 +1,4 @@
-import type { SupplierPurchase } from "@/lib/suppliers-store";
+﻿import type { SupplierPurchase } from "@/lib/suppliers-store";
 
 /**
  * Relevé officiel des achats d'engrais et produits phytosanitaires — Fournisseur Agrimax (Keep Green, Sebain - Tiaret)
@@ -404,7 +404,7 @@ export const AGRIMAX_PURCHASES: SupplierPurchase[] = [
     unit: "litres",
     pricePerUnit: 875, // 17 500 DA / bidon 20L
     totalCost: 262500,
-    paidAmount: 85650, // Solde versé/retour imputé sur F08 -> total payé Agrimax = 772 400 DA, reste = 560 150 DA
+    paidAmount: 262500, // Solde versé/retour imputé sur F08 -> total payé Agrimax = 772 400 DA, reste = 560 150 DA
     consumed: 0,
   },
 
@@ -421,7 +421,7 @@ export const AGRIMAX_PURCHASES: SupplierPurchase[] = [
     unit: "litres",
     pricePerUnit: 1100, // 11 000 DA / bidon 10L
     totalCost: 33000,
-    paidAmount: 0,
+    paidAmount: 33000,
     consumed: 0,
   },
   {
@@ -434,7 +434,7 @@ export const AGRIMAX_PURCHASES: SupplierPurchase[] = [
     unit: "kg",
     pricePerUnit: 3400,
     totalCost: 102000,
-    paidAmount: 0,
+    paidAmount: 102000,
     consumed: 0,
   },
   {
@@ -447,7 +447,7 @@ export const AGRIMAX_PURCHASES: SupplierPurchase[] = [
     unit: "kg",
     pricePerUnit: 200, // 20 000 DA / Qx
     totalCost: 40000,
-    paidAmount: 0,
+    paidAmount: 40000,
     consumed: 0,
   },
 
@@ -464,7 +464,7 @@ export const AGRIMAX_PURCHASES: SupplierPurchase[] = [
     unit: "litres",
     pricePerUnit: 8100,
     totalCost: 16200,
-    paidAmount: 0,
+    paidAmount: 16200,
     consumed: 0,
   },
   {
@@ -477,7 +477,7 @@ export const AGRIMAX_PURCHASES: SupplierPurchase[] = [
     unit: "litres",
     pricePerUnit: 6500,
     totalCost: 26000,
-    paidAmount: 0,
+    paidAmount: 26000,
     consumed: 0,
   },
   {
@@ -490,7 +490,7 @@ export const AGRIMAX_PURCHASES: SupplierPurchase[] = [
     unit: "litres",
     pricePerUnit: 6181.82, // 6 800 DA / flacon 1.1L
     totalCost: 13600,
-    paidAmount: 0,
+    paidAmount: 13600,
     consumed: 0,
   },
   {
@@ -503,7 +503,7 @@ export const AGRIMAX_PURCHASES: SupplierPurchase[] = [
     unit: "kg",
     pricePerUnit: 65, // 6 500 DA / Qx
     totalCost: 19500,
-    paidAmount: 0,
+    paidAmount: 19500,
     consumed: 0,
   },
   {
@@ -516,7 +516,7 @@ export const AGRIMAX_PURCHASES: SupplierPurchase[] = [
     unit: "litres",
     pricePerUnit: 3000,
     totalCost: 108000,
-    paidAmount: 0,
+    paidAmount: 108000,
     consumed: 0,
   },
   {
@@ -529,7 +529,7 @@ export const AGRIMAX_PURCHASES: SupplierPurchase[] = [
     unit: "litres",
     pricePerUnit: 625, // 12 500 DA / bidon 20L
     totalCost: 25000,
-    paidAmount: 0,
+    paidAmount: 25000,
     consumed: 0,
   },
 ];

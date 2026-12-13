@@ -131,6 +131,14 @@ export function reconcilePurchases(sourceList: SupplierPurchase[]): { clean: Sup
       (p.id && (p.id.startsWith("p-reco-") || p.id.startsWith("p-ba-")));
     let itemChanged = false;
 
+    // Soldes Agrimax réglés (confirmé par le propriétaire) : 0 DA de dette restante
+    if ((p.id && p.id.startsWith("agrimax-")) || sNorm.includes("agrimax")) {
+      if (p.paidAmount !== p.totalCost) {
+        p.paidAmount = p.totalCost;
+        itemChanged = true;
+      }
+    }
+
     // Réalignement de la dette pour l'historique ingénieur :
     // Si un achat issu d'une recommandation est resté affecté à "Fournisseur à désigner" ou a une dette
     if (isRecoPurchase) {
