@@ -240,7 +240,7 @@ function RecommandationsPageContent() {
   const location = useLocation();
   const { lang } = useTranslation();
   const isAr = lang === "ar";
-  const { userId } = useRole();
+  const { userId, isAdmin } = useRole();
   const displayRole = useDisplayRole();
   const { data: recos = [] } = useRecommendations();
   const { data: profiles = {} } = useProfilesMap();
@@ -1631,7 +1631,7 @@ function RecommandationsPageContent() {
                         <span>{isAr ? "نسخ" : "Dupliquer"}</span>
                       </button>
 
-                      {(displayRole === "admin" || isPending) && (
+                      {(isAdmin || isPending) && (
                       <button
                         type="button"
                         onClick={async (e) => {
@@ -1639,14 +1639,38 @@ function RecommandationsPageContent() {
                           if (
                             !window.confirm(
                               isAr
-                                ? `هل تريد حذف التوصية "${r.title}" نهائياً؟`
-                                : `Supprimer définitivement la recommandation "${r.title}" ?`
+                                ? `هل تريد حذف التوصية "${r.title}" نهائياً مع إزالة جميع البرامج المرتبطة بها؟`
+                                : `Supprimer définitivement la recommandation "${r.title}" ainsi que toutes ses traces chez l'Administrateur et l'Exécutant ?`
                             )
                           )
                             return;
                           try {
                             await remove.mutateAsync(r.id);
-                            toast.success(isAr ? "تم حذف التوصية بنجاح!" : "Recommandation supprimée avec succès !");
+                            removeModuleRecordsByRecoId(r.id);
+                            try {
+                              const { data: cloudMods } = await supabase
+                                .from("module_records")
+                                .select("id, payload");
+                              if (Array.isArray(cloudMods)) {
+                                const toDel = cloudMods
+                                  .filter((row: any) => {
+                                    const p = row?.payload || {};
+                                    return (p.reco_id || p.recommendationId || p.sourceRecommendationId) === r.id;
+                                  })
+                                  .map((row: any) => row.id);
+                                if (toDel.length > 0) {
+                                  await supabase.from("module_records").delete().in("id", toDel);
+                                }
+                              }
+                            } catch { }
+                            await fetchCloudModules();
+                            await Promise.all([
+                              queryClient.invalidateQueries({ queryKey: ["recommendations"] }),
+                              queryClient.invalidateQueries({ queryKey: ["programs"] }),
+                              queryClient.invalidateQueries({ queryKey: ["phyto-executions"] }),
+                              queryClient.invalidateQueries({ queryKey: ["executions"] }),
+                            ]);
+                            toast.success(isAr ? "تم حذف التوصية وجميع آثارها بنجاح!" : "Recommandation et toutes ses traces supprimées avec succès !");
                           } catch {
                             toast.error(isAr ? "حدث خطأ أثناء الحذف" : "Erreur lors de la suppression");
                           }
