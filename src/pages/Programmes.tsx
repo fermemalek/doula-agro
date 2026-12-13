@@ -514,20 +514,12 @@ function ProgrammesPage() {
     return recos
       .filter((r) => {
         if (!r) return false;
-        if (r.status === "rejetee") return true;
-        // Seules les recommandations en attente nécessitent un approvisionnement préalable si le stock est insuffisant
-        if (r.status === "envoyee") {
-          try {
-            const report = checkRecoStock(r, suppliers, parcels);
-            return report.hasMissingStock;
-          } catch {
-            return false;
-          }
-        }
-        return false;
+        // N'afficher dans l'onglet Achats que les recommandations explicitement mises en Approvisionnement
+        // (ne plus générer automatiquement de faux bons d'achat temporaires pour les recommandations non validées).
+        return r.status === "rejetee";
       })
       .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
-  }, [recos, suppliers, parcels]);
+  }, [recos]);
 
   // Tab 1: Archive Filtering
   const [typeFilter, setTypeFilter] = useState<TypeFilter>("all");
