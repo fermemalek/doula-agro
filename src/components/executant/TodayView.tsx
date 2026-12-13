@@ -73,9 +73,57 @@ const PRIORITY_STYLES: Record<TaskPriority, string> = {
 function dayLabel() {
   return new Date().toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long" });
 }
+function normalizeDateIso(raw: unknown, fallbackTs?: number): string {
+  const s = String(raw ?? "").trim();
+  if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
+  const fr = s.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+  if (fr) return `${fr[3]}-${fr[2]}-${fr[1]}`;
+  const d = new Date(fallbackTs || Date.now());
+  return isNaN(d.getTime()) ? new Date().toISOString().slice(0, 10) : d.toISOString().slice(0, 10);
+}
+function normalizeStartHour(raw: unknown): string {
+  const s = String(raw ?? "").trim().toLowerCase();
+  const m = s.match(/^(\d{1,2})[:h](\d{2})/);
+  if (!m) return "08:00";
+  const hh = String(Math.min(23, Math.max(0, parseInt(m[1], 10)))).padStart(2, "0");
+  const mm = String(Math.min(59, Math.max(0, parseInt(m[2], 10)))).padStart(2, "0");
+  return `${hh}:${mm}`;
+}
 function fmtDate(iso: string | null) {
   if (!iso) return "";
-  return new Date(iso).toLocaleDateString("fr-FR", { weekday: "short", day: "numeric", month: "short" });
+  const datePart = String(iso).slice(0, 10);
+  const m = datePart.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  const d = m
+    ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 12, 0, 0)
+    : new Date(iso);
+  if (isNaN(d.getTime())) return datePart || "";
+  return d.toLocaleDateString("fr-FR", { weekday: "short", day: "numeric", month: "short" });
+}
+// Les anciens horaires du payload sont déjà exprimés à l'heure de Benhar.
+function irrigationSchedule(payload: unknown, scheduledAt: string | null): string {
+  const p = (payload ?? {}) as Record<string, unknown>;
+  const raw = String(p.dateStartHour ?? p.startHour ?? "");
+  const match = raw.match(/^(\d{1,2})[:h]([0-5]\d)$/);
+  let start = match && Number(match[1]) < 24
+    ? Number(match[1]) * 60 + Number(match[2]) : null;
+  if (start === null && scheduledAt) {
+    if (/(?:Z|[+-]\d{2}:?\d{2})$/i.test(scheduledAt)) {
+      const d = new Date(scheduledAt);
+      if (Number.isFinite(d.getTime())) {
+        const parts = new Intl.DateTimeFormat("fr-FR", {timeZone:"Africa/Algiers",hour:"2-digit",minute:"2-digit",hourCycle:"h23"}).formatToParts(d);
+        start = Number(parts.find(x => x.type === "hour")?.value) * 60 + Number(parts.find(x => x.type === "minute")?.value);
+      }
+    } else {
+      const m = scheduledAt.match(/T([01]\d|2[0-3]):([0-5]\d)/);
+      if (m) start = Number(m[1]) * 60 + Number(m[2]);
+    }
+  }
+  const duration = Number(p.durationMinutes ?? Number(p.duration) * 60);
+  const fmt = (n: number) => String(Math.floor(n / 60) % 24).padStart(2,"0") + ":" + String(n % 60).padStart(2,"0");
+  if (start === null || !Number.isFinite(start)) return "Horaire non renseigné";
+  if (!Number.isFinite(duration) || duration <= 0 || duration > 1440) return fmt(start) + " · Durée non renseignée";
+  const mins = Math.round(duration);
+  return fmt(start) + "–" + fmt(start + mins) + (start + mins >= 1440 ? " (J+1)" : "") + " · " + mins + " min";
 }
 function dateOnly(iso: string | null): string {
   return (iso ?? "").slice(0, 10);
@@ -227,8 +275,8 @@ export function TodayView() {
     const mergeLocal = (localArr: any[], kind: string) => {
       for (const item of localArr) {
         if (!list.some((p) => p.id === item.id)) {
-          const date = item.date || new Date(item.createdAt || Date.now()).toISOString().slice(0, 10);
-          const startHour = item.dateStartHour || item.startHour || "08:00";
+          const date = normalizeDateIso(item.date, item.createdAt);
+          const startHour = normalizeStartHour(item.dateStartHour || item.startHour);
           const scheduled_at = `${date}T${startHour}:00`;
 
           list.push({
@@ -308,9 +356,14 @@ export function TodayView() {
   );
   // Règle métier : les programmes/tâches validés par l'administrateur dont la date est dépassée (< aujourd'hui)
   // sont automatiquement archivés et retirés de la liste active "En retard".
+  // Tous les programmes futurs (>= aujourd'hui) sont affichés dans "Programmes planifiés" (sans coupure à 7 jours),
+  // tandis que le compteur "À venir 7j" conserve la fenêtre glissante de 7 jours.
   const upcomingPrograms = myPrograms
-    .filter((p) => p.scheduled_at && dateOnly(p.scheduled_at) >= today && dateOnly(p.scheduled_at) <= horizon)
+    .filter((p) => p.scheduled_at && dateOnly(p.scheduled_at) >= today)
     .sort((a, b) => (a.scheduled_at ?? "").localeCompare(b.scheduled_at ?? ""));
+  const upcomingPrograms7d = upcomingPrograms.filter(
+    (p) => p.scheduled_at && dateOnly(p.scheduled_at) <= horizon,
+  );
   const archivedPrograms = programs
     .filter(
       (p) =>
@@ -454,7 +507,7 @@ export function TodayView() {
           <p className="text-[11px] font-medium uppercase text-primary/80">Aujourd'hui</p>
         </div>
         <div className="rounded-2xl border bg-card p-3 text-center">
-          <p className="text-2xl font-bold">{upcoming.length + upcomingPrograms.length}</p>
+          <p className="text-2xl font-bold">{upcoming.length + upcomingPrograms7d.length}</p>
           <p className="text-[11px] font-medium uppercase text-muted-foreground">À venir 7j</p>
         </div>
       </section>
@@ -633,6 +686,7 @@ export function TodayView() {
                       <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
                         <span>{fmtDate(p.scheduled_at)}</span>
                         <span>· {parcelName(p.parcel_id) || p.parcel_id}</span>
+                        {p.kind === "irrigation" && <span className="basis-full font-medium text-foreground">{irrigationSchedule(p.payload, p.scheduled_at)} · Eau claire</span>}
                       </div>
                       {(p.kind === "pulverisation" || p.kind === "phytosanitaire") && (p.payload as any)?.tankRinseAlert && (
                         <div

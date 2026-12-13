@@ -255,7 +255,7 @@ export const FERTILIZER_DATABASE: FertilizerProduct[] = [
     unit: "kg"
   },
   {
-    name: "Borne et zinc",
+    name: "Bore et zinc",
     type: "Pulvérisation Foliaire",
     solubility: 5000,
     time: 0,

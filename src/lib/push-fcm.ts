@@ -1,6 +1,6 @@
 import { Capacitor } from "@capacitor/core";
 import { PushNotifications } from "@capacitor/push-notifications";
-import { supabase } from "@/integrations/supabase/client";
+import { supabase, IS_ISOLATED_TEST_MODE } from "@/integrations/supabase/client";
 import {
   initUrgentNotifications,
   scheduleCriticalNotification,
@@ -9,6 +9,9 @@ import {
 declare const __HAS_FIREBASE_ANDROID__: boolean | undefined;
 
 export function isFirebaseAndroidConfigured(): boolean {
+  // APK recette: le plugin google-services est désactivé au build Android.
+  // Ne jamais appeler le pont natif FCM sans FirebaseApp initialisé.
+  if (IS_ISOLATED_TEST_MODE) return false;
   return typeof __HAS_FIREBASE_ANDROID__ !== "undefined" && Boolean(__HAS_FIREBASE_ANDROID__);
 }
 
@@ -118,7 +121,7 @@ export async function registerFcmPush(params: RegisterFcmParams): Promise<void> 
  * Totalement non-bloquant : n'échoue jamais en mode hors-ligne ou en environnement de test.
  */
 export function sendRemotePushAlert(payload: RemotePushPayload): void {
-  if (import.meta.env.MODE === "test") return;
+  if (IS_ISOLATED_TEST_MODE || import.meta.env.MODE === "test") return;
   if (typeof navigator !== "undefined" && navigator.onLine === false) return;
 
   void supabase.functions

@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { supabase } from "@/integrations/supabase/client";
+import { supabase, IS_ISOLATED_TEST_MODE } from "@/integrations/supabase/client";
 import { useRealtimeInvalidate } from "./realtime";
 import { deletePurchasesForReco } from "@/lib/suppliers-store";
 import { sendRemotePushAlert } from "@/lib/push-fcm";
@@ -93,6 +93,27 @@ export function cleanRecoTitle(title: string | null | undefined): string {
   return s.trim();
 }
 
+const ISOLATED_RECOS_KEY = "doula-isolated-recommendations-v1";
+
+function readIsolatedRecos(): Recommendation[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = localStorage.getItem(ISOLATED_RECOS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as Recommendation[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeIsolatedRecos(list: Recommendation[]) {
+  if (typeof window === "undefined") return;
+  try {
+    localStorage.setItem(ISOLATED_RECOS_KEY, JSON.stringify(list));
+  } catch { }
+}
+
 export function useRecommendations() {
   useRealtimeInvalidate("rt-recommendations", "recommendations", [KEY]);
   useRealtimeInvalidate("rt-deleted-recos", "supplier_purchases", [KEY]);
@@ -100,6 +121,17 @@ export function useRecommendations() {
   return useQuery({
     queryKey: KEY,
     queryFn: async (): Promise<Recommendation[]> => {
+      if (IS_ISOLATED_TEST_MODE) {
+        const localDeletedIds = getLocalDeletedRecoIds();
+        const overrides = getRecoStatusOverrides();
+        return readIsolatedRecos()
+          .filter((r) => r && !localDeletedIds.has(r.id))
+          .map((r) => ({
+            ...r,
+            status: overrides[r.id] || r.status || "envoyee",
+          }));
+      }
+
       // 1. Lire toutes les recommandations depuis Supabase
       const { data, error } = await supabase.from("recommendations")
         .select("*")
@@ -277,11 +309,71 @@ export interface CreateRecommendationInput {
   status?: RecoStatus;
 }
 
+/**
+ * Distingue un refus serveur définitif (RLS, 401/403/422, contrainte SQL, mode test isolé)
+ * d'une panne réseau transitoire afin de ne JAMAIS rejouer une opération refusée en file hors ligne.
+ */
+export function isPermanentServerRejection(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const e = err as Record<string, unknown>;
+  const status = Number(e.status || e.statusCode || 0);
+  if (status === 401 || status === 403 || status === 400 || status === 409 || status === 422) {
+    return true;
+  }
+  const code = String(e.code || "").toUpperCase();
+  if (
+    code === "42501" ||
+    code === "23505" ||
+    code === "23503" ||
+    code === "23514" ||
+    code === "PGRST301" ||
+    code === "PGRST116"
+  ) {
+    return true;
+  }
+  const msg = String(e.message || e.error || "").toLowerCase();
+  return (
+    msg.includes("row-level security") ||
+    msg.includes("permission denied") ||
+    msg.includes("forbidden") ||
+    msg.includes("unauthorized") ||
+    msg.includes("isolated_test_mode") ||
+    msg.includes("violates")
+  );
+}
+
 export function useRecommendationActions() {
   const qc = useQueryClient();
 
   const create = useMutation({
     mutationFn: async (input: CreateRecommendationInput) => {
+      if (IS_ISOLATED_TEST_MODE) {
+        const newId = crypto.randomUUID();
+        const isolatedUserId =
+          (typeof window !== "undefined" && localStorage.getItem("doula-last-user-id")) ||
+          "00000000-0000-4000-8000-000000000002";
+        const newRecord: Recommendation = {
+          id: newId,
+          farm_id: "00000000-0000-0000-0000-000000000001",
+          kind: input.kind,
+          title: input.title,
+          comment: input.comment ?? null,
+          parcel_ids: input.parcel_ids,
+          payload: input.payload ?? {},
+          photo_urls: input.photo_urls ?? [],
+          status: input.status || "envoyee",
+          created_by: isolatedUserId,
+          created_at: input.created_at || new Date().toISOString(),
+          reviewed_by: null,
+          reviewed_at: null,
+          transferred_record_id: null,
+        } as Recommendation;
+        const nextList = [newRecord, ...readIsolatedRecos()];
+        writeIsolatedRecos(nextList);
+        qc.setQueryData<Recommendation[]>(KEY, nextList);
+        return newRecord;
+      }
+
       const { data: { session: __s } } = await supabase.auth.getSession(); const u = { user: __s?.user ?? null };
       if (!u.user) throw new Error("Non authentifié");
       const newId = crypto.randomUUID();
@@ -495,16 +587,38 @@ export function useRecommendationActions() {
         return old.map((r) => (r.id === input.id ? { ...r, ...patch } : r));
       });
 
-      // 2. Écriture directe immédiate dans Supabase
+      // 2. Écriture directe immédiate dans Supabase avec distinction refus définitif vs panne transitoire
       let directUpdated = false;
+      let permanentRejectionMsg: string | null = null;
       try {
-        const { error } = await supabase
+        const { data: updatedRows, error } = await supabase
           .from("recommendations")
           .update(patch as never)
-          .eq("id", input.id);
-        if (!error) directUpdated = true;
+          .eq("id", input.id)
+          .select("id");
+        if (error) {
+          if (isPermanentServerRejection(error)) {
+            permanentRejectionMsg = `Modification refusée par le serveur (${error.code || "RLS/403"}) : ${error.message}`;
+          } else {
+            console.warn("Direct update transient error:", error);
+          }
+        } else if (Array.isArray(updatedRows) && updatedRows.length > 0) {
+          directUpdated = true;
+        } else {
+          permanentRejectionMsg = "Modification refusée par les permissions serveur (RLS : 0 ligne mise à jour).";
+        }
       } catch (err) {
-        console.warn("Direct update to recommendations failed:", err);
+        if (isPermanentServerRejection(err)) {
+          permanentRejectionMsg = err instanceof Error ? err.message : "Modification refusée définitivement par le serveur.";
+        } else {
+          console.warn("Direct update to recommendations failed (transient):", err);
+        }
+      }
+
+      if (permanentRejectionMsg) {
+        // Annuler la mise à jour optimiste et NE PAS mettre en file hors-ligne une opération refusée
+        void qc.invalidateQueries({ queryKey: KEY });
+        throw new Error(permanentRejectionMsg);
       }
 
       // 3. File d'attente hors-ligne seulement si l'écriture directe a échoué
@@ -585,7 +699,7 @@ export function useRecommendationActions() {
           title: targetReco?.title,
           parcelIds: targetReco?.parcel_ids,
         });
-      } catch {}
+      } catch { }
 
       if (typeof window !== "undefined") {
         try {
@@ -617,7 +731,7 @@ export function useRecommendationActions() {
             await supabase.from("module_records").delete().in("id", idsToDrop);
           }
         }
-      } catch {}
+      } catch { }
 
       // 3. Retrait optimiste immédiat du cache React Query
       qc.setQueryData<Recommendation[]>(KEY, (old) => {

@@ -2,7 +2,6 @@ import type { Recommendation } from "@/lib/cloud/recommendations";
 import type { Parcel } from "@/data/parcels";
 import {
   type SupplierPurchase,
-  debitProductStock,
   deletePurchasesForReco,
   getSuppliersSnapshot,
   resetAllConsumedQuantities,
@@ -625,8 +624,171 @@ export async function validateRecommendationAndPurchases({
   // Démarrage officiel à J+1
   const plannedStartDate = addDaysDate(recoDate, 1);
 
+  // Irrigation autonome : aucun intrant, aucun achat ni débit de stock.
+  // Construire les passages avant de confirmer l'acceptation.
+  if (targetParcels.length === 0) {
+    throw new Error("Validation impossible : aucune parcelle cible.");
+  }
+  if (String(reco.kind) === "irrigation") {
+    const explicitIds = Array.isArray(reco.parcel_ids) ? [...new Set(reco.parcel_ids)] : [];
+    if (!explicitIds.length || explicitIds.some(id => !targetParcels.some(p => p.id === id))) {
+      throw new Error("Irrigation : sélectionner explicitement des parcelles valides.");
+    }
+    const rawDuration = options.customPureIrrigationTime || program.pureIrrigationTime || program.duration || program.irrigationTime || payload.duration;
+    const durationText = String(rawDuration ?? "").trim().replace(",", ".");
+    if (!/^(?:\d+(?:\.\d+)?|\d+\s*h\s*(?:[0-5]?\d)?)$/i.test(durationText)) {
+      throw new Error("Durée d'irrigation manquante ou invalide.");
+    }
+    const minutes = parseDurationToMinutes(durationText);
+    if (!Number.isFinite(minutes) || minutes <= 0 || minutes > 1440) {
+      throw new Error("Durée d'irrigation invalide.");
+    }
+    const frequency = Number(program.pureIrrigationFrequency ?? payload.pureIrrigationFrequency ?? program.frequency ?? payload.frequency);
+    if (!Number.isInteger(frequency) || frequency < 1 || frequency > 7) {
+      throw new Error("Fréquence d'irrigation invalide.");
+    }
+    const validDate = (d: string) => {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) return false;
+      const parsed = new Date(d + "T12:00:00Z");
+      return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === d;
+    };
+    if (!validDate(recoDate)) throw new Error("Date de recommandation invalide.");
+    if (options.markAsExecutedIfPast && !isPast) throw new Error("Exécution historique réservée aux dates passées.");
+    const start = options.markAsExecutedIfPast ? recoDate : plannedStartDate < todayStr ? todayStr : plannedStartDate;
+    const end = addDaysDate(start, 6);
+    const dates = options.scheduledDates?.length
+      ? [...new Set(options.scheduledDates)]
+      : Array.from({ length: frequency }, (_, i) => addDaysDate(start, Math.floor(i * 7 / frequency)));
+    if (dates.length !== frequency || dates.some(d => !validDate(d) || d < start || d > end || (options.markAsExecutedIfPast && d >= todayStr))) {
+      throw new Error("Dates d'irrigation incompatibles avec la fenêtre de sept jours et la fréquence prescrite.");
+    }
+    const hour = options.customStartHour || program.dateStartHour || program.startHour || "06:00";
+    if (!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(hour)) {
+      throw new Error("Heure d'irrigation invalide.");
+    }
+    const existing = getAllModuleRecordsSnapshot("irrigation");
+    if (existing.some((r: any) => r.reco_id === reco.id)) {
+      throw new Error("Irrigation déjà enregistrée : contrôler les passages existants avant toute relance.");
+    }
+    let clonedCount = 0;
+    for (const date of dates) {
+      for (const parcel of targetParcels) {
+        addModuleRecord(parcel.id, "irrigation", {
+          ...program,
+          label: reco.title || "Eau claire seule",
+          reco_id: reco.id,
+          date,
+          mode: "date",
+          dateStartHour: hour,
+          duration: String(minutes / 60),
+          total: 0,
+          status: options.markAsExecutedIfPast ? "execute" : "planifie",
+          ...(options.markAsExecutedIfPast ? { executedAt: date, executed_at: date } : {}),
+        });
+        clonedCount++;
+      }
+    }
+    await acceptReco(reco.id);
+    return { createdPurchasesCount: 0, clonedCount, targetParcelsCount: targetParcels.length, isPast, warnings: [] };
+  }
+
+  // Calculer la date phytosanitaire définitive avant toute écriture ou débit.
+  let finalPhytoDate: string | undefined;
+  if (reco.kind === "phytosanitaire") {
+    const titleLower = (reco.title || "").toLowerCase();
+    let scheduledPhytoDate = addDaysDate(plannedStartDate, 2); // J+3 par défaut
+
+    if (titleLower.includes("traitement 2") || titleLower.includes("fluxapyroxad")) {
+      scheduledPhytoDate = addDaysDate(plannedStartDate, 7); // +7j après Traitement 1
+    }
+
+    const existingPulvRecordsFarm = getAllModuleRecordsSnapshot("pulverisation");
+    const existingPhytoRecordsFarm = getAllModuleRecordsSnapshot("phytosanitaire");
+    const farmSprayBusyDates = new Set([
+      ...existingPulvRecordsFarm
+        .filter((r: any) => r.reco_id !== reco.id && typeof r.date === "string")
+        .map((r: any) => String(r.date).slice(0, 10)),
+      ...existingPhytoRecordsFarm
+        .filter((r: any) => r.reco_id !== reco.id && typeof r.date === "string")
+        .map((r: any) => String(r.date).slice(0, 10)),
+    ]);
+
+    scheduledPhytoDate = avoidFriday(scheduledPhytoDate);
+    let phytoSafety = 0;
+    while (phytoSafety < 14) {
+      if (!isFridayDate(scheduledPhytoDate) && !farmSprayBusyDates.has(scheduledPhytoDate)) break;
+      scheduledPhytoDate = addDaysDate(scheduledPhytoDate, 1);
+      phytoSafety++;
+    }
+
+
+    if (isFridayDate(scheduledPhytoDate) || farmSprayBusyDates.has(scheduledPhytoDate)) {
+      throw new Error("Aucun créneau phytosanitaire compatible trouvé.");
+    }
+    finalPhytoDate = scheduledPhytoDate;
+  }
+
+  let finalFoliarDate: string | undefined;
+  if (reco.kind === "fertilisation" && !(payload.method === "irrigation" || program.kind === "irrigation")) {
+      const titleLower = (reco.title || "").toLowerCase();
+      let scheduledFoliarDate = addDaysDate(plannedStartDate, 1); // J+2 par défaut
+
+      const isPulv2 =
+        titleLower.includes("pulvérisation 2") ||
+        titleLower.includes("pulverisation 2") ||
+        titleLower.includes("passage 2");
+
+      if (isPulv2) {
+        scheduledFoliarDate = addDaysDate(plannedStartDate, 4); // J+5 (écart minimum de 3 jours calendaires garanti : 5 - 2 = 3j)
+      }
+
+      // Respect strict des dates personnalisées fournies avec garantie de l'écart de 3 jours calendaires
+      if (options.scheduledDates && options.scheduledDates.length > 0) {
+        if (isPulv2 && options.scheduledDates.length >= 2) {
+          const d1 = options.scheduledDates[0];
+          const d2 = options.scheduledDates[1];
+          const minD2 = addDaysDate(d1, 3);
+          scheduledFoliarDate = d2 < minD2 ? minD2 : d2;
+        } else if (!isPulv2) {
+          scheduledFoliarDate = options.scheduledDates[0];
+        }
+      }
+
+      // Sécurité Corrections 2 & 4 :
+      // - Protection du Vendredi (VENDREDI REPOS)
+      // - Contrainte "1 seul pulvérisateur" à l'échelle de toute la ferme (jamais Foliaire et Phyto le même jour)
+      // - Écart >= 3 jours calendaires entre deux pulvérisations foliaires sur la même parcelle
+      const existingPulvRecords = getAllModuleRecordsSnapshot("pulverisation");
+      const existingPhytoRecords = getAllModuleRecordsSnapshot("phytosanitaire");
+      const targetIdsSet = new Set(targetParcels.map((p) => p.id));
+      const existingPulvDates = existingPulvRecords
+        .filter((r: any) => targetIdsSet.has(r.parcelId) && r.reco_id !== reco.id && typeof r.date === "string")
+        .map((r: any) => String(r.date).slice(0, 10));
+      const farmPhytoDates = new Set(
+        [...existingPhytoRecords, ...existingPulvRecords]
+          .filter((r: any) => r.reco_id !== reco.id && typeof r.date === "string")
+          .map((r: any) => String(r.date).slice(0, 10))
+      );
+
+      scheduledFoliarDate = avoidFriday(scheduledFoliarDate);
+      let pulvSafety = 0;
+      while (pulvSafety < 14) {
+        const isFri = isFridayDate(scheduledFoliarDate);
+        const hasFarmPhyto = farmPhytoDates.has(scheduledFoliarDate);
+        const hasTooClosePulv = existingPulvDates.some((d) => Math.abs(diffDaysDate(d, scheduledFoliarDate)) < 3);
+        if (!isFri && !hasFarmPhyto && !hasTooClosePulv) break;
+        scheduledFoliarDate = addDaysDate(scheduledFoliarDate, hasTooClosePulv ? 3 : 1);
+        pulvSafety++;
+      }
+
+      if (isFridayDate(scheduledFoliarDate) || farmPhytoDates.has(scheduledFoliarDate) || existingPulvDates.some(d => Math.abs(diffDaysDate(d, scheduledFoliarDate)) < 3)) {
+        throw new Error("Aucun créneau foliaire compatible avec le pulvérisateur disponible.");
+      }
+      finalFoliarDate = scheduledFoliarDate;
+  }
+
   // 1. Contrôles de sécurité réglementaire (DAR)
-  const darCheck = checkDARCompliance(reco, targetParcels, plannedStartDate);
+  const darCheck = checkDARCompliance(reco, targetParcels, finalPhytoDate ?? plannedStartDate);
   if (!darCheck.isCompliant && !options.forceBypassDAR) {
     throw new Error(
       `Validation bloquée pour non-respect du DAR :\n${darCheck.blockingErrors.join("\n")}`
@@ -686,6 +848,7 @@ export async function validateRecommendationAndPurchases({
 
   // 6. Étalement glissant, Horaires dynamiques (Benhar) & Groupements hydrauliques
   let clonedCount = 0;
+  const validationWarnings: string[] = [...darCheck.warnings];
   const isMethodIrrigation = payload.method === "irrigation" || program.kind === "irrigation";
 
   if (targetParcels.length > 0) {
@@ -802,10 +965,15 @@ export async function validateRecommendationAndPurchases({
 
       const scheduledGroups: GroupScheduleItem[] = [];
 
-      // Si phase >= 4 (16 Septembre et après) : arrêt total de la fertigation
+      // Si phase >= 4 (16 Septembre et après) : avertissement explicite mais on génère bien le programme
+      // suite à la validation explicite de l'Administrateur (ne jamais accepter silencieusement sans planifier)
       if (!phaseInfo.fertigationAllowed) {
-        // Aucun programme de fertigation généré après le 15 Septembre
-      } else {
+        validationWarnings.push(
+          `Hors période habituelle de fertigation (${phaseInfo.label}) — programme planifié suite à validation explicite.`
+        );
+      }
+
+      {
         const day2Date = avoidFriday(addDaysDate(plannedStartDate, isHighFreq ? 2 : 3), allowFridayException);
 
         if (nablaraList.length > 0 && redixList.length > 0) {
@@ -953,7 +1121,7 @@ export async function validateRecommendationAndPurchases({
                   const doseTotale = parseFloat((doseHa * surface).toFixed(2));
                   const priceUnit = safeParseFloat(it.price);
                   totalCost += doseTotale * priceUnit;
-                  debitProductStock(it.name, doseTotale);
+                  // Planification uniquement : aucun débit physique avant exécution réelle.
                 }
               }
             }
@@ -1002,56 +1170,7 @@ export async function validateRecommendationAndPurchases({
       // RÈGLE 2 : Espacement minimum de 3 jours calendaires entre Pulvérisation 1 et Pulvérisation 2
       // Pulvérisation 1 -> J+2 (ex: Mercredi si reco était Lundi)
       // Pulvérisation 2 -> J+5 (ex: Samedi, écart minimum = 3 jours calendaires garanti)
-      const titleLower = (reco.title || "").toLowerCase();
-      let scheduledFoliarDate = addDaysDate(plannedStartDate, 1); // J+2 par défaut
-
-      const isPulv2 =
-        titleLower.includes("pulvérisation 2") ||
-        titleLower.includes("pulverisation 2") ||
-        titleLower.includes("passage 2");
-
-      if (isPulv2) {
-        scheduledFoliarDate = addDaysDate(plannedStartDate, 4); // J+5 (écart minimum de 3 jours calendaires garanti : 5 - 2 = 3j)
-      }
-
-      // Respect strict des dates personnalisées fournies avec garantie de l'écart de 3 jours calendaires
-      if (options.scheduledDates && options.scheduledDates.length > 0) {
-        if (isPulv2 && options.scheduledDates.length >= 2) {
-          const d1 = options.scheduledDates[0];
-          const d2 = options.scheduledDates[1];
-          const minD2 = addDaysDate(d1, 3);
-          scheduledFoliarDate = d2 < minD2 ? minD2 : d2;
-        } else if (!isPulv2) {
-          scheduledFoliarDate = options.scheduledDates[0];
-        }
-      }
-
-      // Sécurité Corrections 2 & 4 :
-      // - Protection du Vendredi (VENDREDI REPOS)
-      // - Contrainte "1 seul pulvérisateur" à l'échelle de toute la ferme (jamais Foliaire et Phyto le même jour)
-      // - Écart >= 3 jours calendaires entre deux pulvérisations foliaires sur la même parcelle
-      const existingPulvRecords = getAllModuleRecordsSnapshot("pulverisation");
-      const existingPhytoRecords = getAllModuleRecordsSnapshot("phytosanitaire");
-      const targetIdsSet = new Set(targetParcels.map((p) => p.id));
-      const existingPulvDates = existingPulvRecords
-        .filter((r: any) => targetIdsSet.has(r.parcelId) && r.reco_id !== reco.id && typeof r.date === "string")
-        .map((r: any) => String(r.date).slice(0, 10));
-      const farmPhytoDates = new Set(
-        existingPhytoRecords
-          .filter((r: any) => r.reco_id !== reco.id && typeof r.date === "string")
-          .map((r: any) => String(r.date).slice(0, 10))
-      );
-
-      scheduledFoliarDate = avoidFriday(scheduledFoliarDate);
-      let pulvSafety = 0;
-      while (pulvSafety < 14) {
-        const isFri = isFridayDate(scheduledFoliarDate);
-        const hasFarmPhyto = farmPhytoDates.has(scheduledFoliarDate);
-        const hasTooClosePulv = existingPulvDates.some((d) => Math.abs(diffDaysDate(d, scheduledFoliarDate)) < 3);
-        if (!isFri && !hasFarmPhyto && !hasTooClosePulv) break;
-        scheduledFoliarDate = addDaysDate(scheduledFoliarDate, hasTooClosePulv ? 3 : 1);
-        pulvSafety++;
-      }
+      const scheduledFoliarDate = finalFoliarDate!;
 
       // Heure de commencement confirmée par l'utilisateur (ou 07:00 par défaut pour Foliaire)
       const foliarStartHour = options.customStartHour || "07:00";
@@ -1070,7 +1189,7 @@ export async function validateRecommendationAndPurchases({
           const hint = String(it.dosage || it.unit || it.note || "").toLowerCase();
           const isPer1000L = hint.includes("1000") || hint.includes("cuve") || hint.includes("hl");
           const doseTotale = parseFloat((isPer1000L ? doseVal * nbCuves : doseVal * surface).toFixed(2));
-          debitProductStock(it.name || it.product, doseTotale);
+          // Planification uniquement : aucun débit physique avant exécution réelle.
         }
 
         const cleanTitle = cleanRecoTitle(reco.title || "Pulvérisation Foliaire");
@@ -1101,31 +1220,7 @@ export async function validateRecommendationAndPurchases({
       // Correction 1 : 1× UNIQUE par recommandation (sauf Traitement 2 explicite ex. Fluxapyroxad +7j)
       // Correction 2 : Protection du Vendredi
       // Correction 4 : Contrainte "1 seul pulvérisateur" ferme entière (jamais le même jour qu'un Foliaire)
-      const titleLower = (reco.title || "").toLowerCase();
-      let scheduledPhytoDate = addDaysDate(plannedStartDate, 2); // J+3 par défaut
-
-      if (titleLower.includes("traitement 2") || titleLower.includes("fluxapyroxad")) {
-        scheduledPhytoDate = addDaysDate(plannedStartDate, 7); // +7j après Traitement 1
-      }
-
-      const existingPulvRecordsFarm = getAllModuleRecordsSnapshot("pulverisation");
-      const existingPhytoRecordsFarm = getAllModuleRecordsSnapshot("phytosanitaire");
-      const farmSprayBusyDates = new Set([
-        ...existingPulvRecordsFarm
-          .filter((r: any) => r.reco_id !== reco.id && typeof r.date === "string")
-          .map((r: any) => String(r.date).slice(0, 10)),
-        ...existingPhytoRecordsFarm
-          .filter((r: any) => r.reco_id !== reco.id && typeof r.date === "string")
-          .map((r: any) => String(r.date).slice(0, 10)),
-      ]);
-
-      scheduledPhytoDate = avoidFriday(scheduledPhytoDate);
-      let phytoSafety = 0;
-      while (phytoSafety < 14) {
-        if (!isFridayDate(scheduledPhytoDate) && !farmSprayBusyDates.has(scheduledPhytoDate)) break;
-        scheduledPhytoDate = addDaysDate(scheduledPhytoDate, 1);
-        phytoSafety++;
-      }
+      const scheduledPhytoDate = finalPhytoDate!;
 
       // Heure de commencement confirmée par l'utilisateur (ou 15:00 par défaut pour Phytosanitaire)
       const phytoStartHour = options.customStartHour || "15:00";
@@ -1139,7 +1234,7 @@ export async function validateRecommendationAndPurchases({
         if (Array.isArray(program.products)) {
           for (const p of program.products) {
             const parsed = normalizePhytoDoseQuantity(p, sprayVolL, surface);
-            debitProductStock(p.product || p.name, parsed.quantity);
+            // Planification uniquement : aucun débit physique avant exécution réelle.
           }
         }
 
@@ -1174,7 +1269,7 @@ export async function validateRecommendationAndPurchases({
     clonedCount,
     targetParcelsCount: targetParcels.length,
     isPast,
-    warnings: darCheck.warnings,
+    warnings: validationWarnings,
   };
 }
 

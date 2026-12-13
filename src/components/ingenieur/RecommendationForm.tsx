@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect } from "react";
+import { useState, useMemo, useEffect, useRef } from "react";
 import { Droplet, FlaskConical, SprayCan, Send, Camera, X, Plus, Trash2, Info, AlertTriangle, Sparkles, CheckCircle2, Copy } from "lucide-react";
 import { toast } from "sonner";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
@@ -27,7 +27,20 @@ import { useSuppliers, useSupplierActions } from "@/lib/suppliers-store";
 import { useAllModuleRecords, useModuleActions } from "@/lib/modules-store";
 import { useParcels } from "@/lib/parcel-store";
 import { validateRecommendationAndPurchases } from "@/lib/reco-validation";
-import { matchProductName } from "@/lib/stock-alerts";
+import { matchProductName, getTargetParcelsForReco } from "@/lib/stock-alerts";
+import { useRole } from "@/lib/role";
+import { checkPhytoPassagesDARCompliance } from "@/lib/safety-checks";
+import {
+  validateFertigationDurations,
+  computeBacTheoreticalWaterSummary,
+} from "@/lib/fertigation-safety";
+import { IS_ISOLATED_TEST_MODE } from "@/integrations/supabase/client";
+
+export function buildRecoDraftStorageKey(accountId: string, isIsolatedEnv: boolean): string {
+  const safeEnv = isIsolatedEnv ? "isolated" : "prod";
+  const safeAccount = (accountId || "anon").trim().toLowerCase().replace(/[^a-z0-9@._-]/g, "_");
+  return `doula_reco_draft_v2_${safeEnv}_${safeAccount}`;
+}
 
 const getPhytoProductDetails = (pName: string, products: any[]) => {
   const staticPhyto = PHYTO_DATABASE.find(x => x.name === pName);
@@ -61,10 +74,10 @@ const getPhytoProductDetails = (pName: string, products: any[]) => {
 };
 
 const CROP_GROUPS: { v: CropGroup; label: string }[] = [
-  { v: "oliviers", label: "OLIVIERS (Olivier P1 et P2 P3 P4)" },
-  { v: "pommiers", label: "POMMIERS (Pommier 1 2)" },
-  { v: "redix25", label: "REDIX 25" },
-  { v: "nablara", label: "NABLARA" },
+  { v: "oliviers", label: "OLIVIERS (P1–P4)" },
+  { v: "pommiers", label: "POMMIERS (P7–P8)" },
+  { v: "redix25", label: "REDIX 25 (P6)" },
+  { v: "nablara", label: "NABLARA (P5)" },
   { v: "casuarina", label: "CASUARINA" },
   { v: "p9", label: "P 9" },
   { v: "p10", label: "P 10" },
@@ -137,19 +150,33 @@ export function RecommendationForm({
   const { add: addModuleRecord } = useModuleActions();
   const { add: addProduct } = useProductActions();
   const { t, lang } = useTranslation();
+  const { role, session } = useRole();
+  const isAdminRole = role === "admin";
+  const draftStorageKey = buildRecoDraftStorageKey(
+    (session?.user?.id || session?.user?.email || role || "anon").toString(),
+    IS_ISOLATED_TEST_MODE
+  );
   const isAr = lang === "ar";
   const [duplicateMode, setDuplicateMode] = useState(isDuplicate);
+  const [draftRestored, setDraftRestored] = useState(false);
+  const initialFormSnapshotRef = useRef<string>("");
 
   useEffect(() => {
     setDuplicateMode(isDuplicate);
   }, [isDuplicate, open]);
 
-  const getLiveStock = (prodName: string): number => {
-    if (!prodName) return 0;
-    return suppliers
-      .filter((p) => matchProductName(p.productName, prodName))
-      .reduce((sum, p) => sum + Math.max(0, p.quantity - (p.consumed || 0)), 0);
+  const getLiveStockStatus = (prodName: string): { status: "known" | "unknown"; qty: number; unit?: string } => {
+    if (!prodName) return { status: "unknown", qty: 0 };
+    const matched = suppliers.filter((p) => matchProductName(p.productName, prodName));
+    if (matched.length === 0) return { status: "unknown", qty: 0 };
+    const qty = matched.reduce((sum, p) => sum + Math.max(0, p.quantity - (p.consumed || 0)), 0);
+    const rawUnit = matched.find((p) => p.unit)?.unit;
+    const normalizedUnit =
+      rawUnit && /kg|g/i.test(rawUnit) ? "kg" : rawUnit && /l|cc|ml/i.test(rawUnit) ? "L" : undefined;
+    return { status: "known", qty, unit: normalizedUnit };
   };
+
+  const getLiveStock = (prodName: string): number => getLiveStockStatus(prodName).qty;
 
   const foliarProducts = useMemo(() => {
     return products.filter((p) =>
@@ -310,19 +337,46 @@ export function RecommendationForm({
     setFertPrograms(prev => prev.map((fp, i) => i === activeFertProgIndex ? { ...fp, date: val } : fp));
   };
 
-  const totalMin =
-    fertIrrigationTime === "1h"
-      ? 60
-      : fertIrrigationTime === "1h30"
-        ? 90
-        : fertIrrigationTime === "2h"
-          ? 120
-          : fertIrrigationTime === "2h30"
-            ? 150
-            : fertIrrigationTime === "3h"
-              ? 180
-              : 90;
-  const wettingMin = Math.max(0, totalMin - fertInjectionTime - fertRinsingTime);
+  const fertDurationCheck = useMemo(
+    () => validateFertigationDurations(fertIrrigationTime, fertInjectionTime, fertRinsingTime),
+    [fertIrrigationTime, fertInjectionTime, fertRinsingTime]
+  );
+  const totalMin = fertDurationCheck.totalMin;
+  const wettingMin = Math.max(0, fertDurationCheck.wettingMin);
+
+  const anyFertDurationError = useMemo(() => {
+    if (!selectedPrescriptions.includes("fert_irrigation")) return null;
+    for (const fp of fertPrograms) {
+      const hasEntries = fp.entries.some((e) => e.items.length > 0);
+      const hasPureIrr = (parseFloat(fp.pureIrrigationFrequency ?? "0") || 0) > 0;
+      if (!hasEntries && !hasPureIrr && fertPrograms.length > 1) continue;
+      const check = validateFertigationDurations(fp.irrigationTime, fp.injectionTime, fp.rinsingTime);
+      if (!check.valid) {
+        return {
+          label: fp.label,
+          message: isAr ? check.errorAr || check.errorFr || "" : check.errorFr || "",
+        };
+      }
+    }
+    return null;
+  }, [selectedPrescriptions, fertPrograms, isAr]);
+
+  const targetParcels = useMemo(
+    () =>
+      cropGroups.length > 0
+        ? getTargetParcelsForReco({ payload: { crop_group: cropGroups }, parcel_ids: [] } as any, parcels)
+        : [],
+    [cropGroups, parcels]
+  );
+
+  const targetTotalHa = useMemo(
+    () =>
+      targetParcels.reduce((sum, p) => {
+        const parsed = parseFloat(String(p.info?.surface || "0").replace(",", "."));
+        return sum + (Number.isFinite(parsed) && parsed > 0 ? parsed : 0);
+      }, 0),
+    [targetParcels]
+  );
 
   // Sub-Form 2: Fertilisation par Pulvérisation (Multi-pulvérisations 1, 2...)
   interface PulvPassageItem {
@@ -391,8 +445,8 @@ export function RecommendationForm({
     const matchedOption = commercialProduct
       ? null
       : phytoDropdownOptions.find(
-          (opt) => opt.name.toLowerCase().trim() === ingredient.name.toLowerCase().trim(),
-        );
+        (opt) => opt.name.toLowerCase().trim() === ingredient.name.toLowerCase().trim(),
+      );
     const chosenName = commercialProduct?.name || (matchedOption ? matchedOption.name : ingredient.name);
     const codeGroup = commercialProduct?.codeGroup || ingredient.codeGroup || "";
     const activeLabel = isAr
@@ -402,14 +456,18 @@ export function RecommendationForm({
     const chosenDosage = commercialProduct?.dosage || ingredient.standardDose || "";
     const chosenDar = commercialProduct?.dar || `${ingredient.phiDays}j`;
     const chosenPrice = commercialProduct?.price || "0";
-    const chosenVolume = commercialProduct?.volume || "100 L";
 
     const targetIdx = phyProducts.findIndex((p) => !p.product);
+    // Préserver impérativement le volume de bouillie déjà saisi sur le passage (ne jamais écraser par le conditionnement commercial ex: "1 Kg")
+    const preservedSprayVolume =
+      (targetIdx !== -1 ? phyProducts[targetIdx]?.volume?.trim() : "") ||
+      phyProducts.find((p) => p.volume?.trim())?.volume?.trim() ||
+      "1000";
     const newRow = {
       product: chosenName,
       cible: `${pestLabel} — ${activeLabel}${codeGroup ? ` (${codeGroup})` : ""}`,
       dosage: chosenDosage,
-      volume: chosenVolume,
+      volume: preservedSprayVolume,
       dar: chosenDar,
       price: chosenPrice,
     };
@@ -504,6 +562,7 @@ export function RecommendationForm({
       allRecommendations: allExistingRecos,
       modulePhytoRecords: allModulePhytoRecords,
       excludeRecoId: recoToEdit && !duplicateMode ? recoToEdit.id : null,
+      ignoreFutureHistory: Boolean(recoToEdit && !duplicateMode),
       lang: (lang as "fr" | "ar") || "fr",
     });
   }, [
@@ -523,7 +582,32 @@ export function RecommendationForm({
     [temporalConflicts],
   );
 
-  const anyPhytoBlocking = Boolean(blockingTankMix || blockingTemporalConflict);
+  // Contrôle DAR strict par passage (avant envoi, avec dates réelles de chaque passage)
+  const darCheck = useMemo(() => {
+    if (!selectedPrescriptions.includes("phytosanitaire") || targetParcels.length === 0) {
+      return { isCompliant: true, warnings: [] as string[], blockingErrors: [] as string[] };
+    }
+    const passagesForDar = phyPassages
+      .map((p) => ({
+        date: p.date || appDate,
+        label: p.label,
+        products: p.products.filter((prod) => prod.product?.trim()),
+      }))
+      .filter((p) => p.date && p.products.length > 0);
+    if (passagesForDar.length === 0) {
+      return { isCompliant: true, warnings: [] as string[], blockingErrors: [] as string[] };
+    }
+    return checkPhytoPassagesDARCompliance(passagesForDar, targetParcels);
+  }, [selectedPrescriptions, phyPassages, appDate, targetParcels]);
+
+  const blockingDarError = useMemo(
+    () => (!darCheck.isCompliant ? darCheck.blockingErrors[0] || null : null),
+    [darCheck]
+  );
+
+  const anyPhytoBlocking = Boolean(
+    blockingTankMix || blockingTemporalConflict || blockingDarError || anyFertDurationError
+  );
 
   useEffect(() => {
     if (open && recoToEdit) {
@@ -588,10 +672,89 @@ export function RecommendationForm({
           ]
         );
       }
+      setDraftRestored(false);
     } else if (open && !recoToEdit) {
-      reset();
+      let restored = false;
+      try {
+        const raw = localStorage.getItem(draftStorageKey);
+        if (raw) {
+          const draft = JSON.parse(raw);
+          if (draft && typeof draft === "object") {
+            if (Array.isArray(draft.selectedPrescriptions) && draft.selectedPrescriptions.length > 0) {
+              setSelectedPrescriptions(draft.selectedPrescriptions);
+            }
+            if (Array.isArray(draft.cropGroups)) setCropGroups(draft.cropGroups);
+            if (typeof draft.comment === "string") setComment(draft.comment);
+            if (typeof draft.appDate === "string") setAppDate(draft.appDate);
+            if (Array.isArray(draft.fertPrograms) && draft.fertPrograms.length > 0) {
+              setFertPrograms(draft.fertPrograms);
+            }
+            if (Array.isArray(draft.pulvPassages) && draft.pulvPassages.length > 0) {
+              setPulvPassages(draft.pulvPassages);
+            }
+            if (Array.isArray(draft.phyPassages) && draft.phyPassages.length > 0) {
+              setPhyPassages(draft.phyPassages);
+            }
+            restored = true;
+          }
+        }
+      } catch {
+        // ignore corrupted draft
+      }
+      if (!restored) {
+        reset();
+      }
+      setDraftRestored(restored);
+    }
+    if (!open) {
+      initialFormSnapshotRef.current = "";
     }
   }, [open, recoToEdit]);
+
+  const currentFormSnapshot = useMemo(
+    () =>
+      JSON.stringify({
+        selectedPrescriptions,
+        cropGroups,
+        appDate,
+        comment: comment.trim(),
+        fertPrograms,
+        pulvPassages,
+        phyPassages,
+        filesCount: files.length,
+      }),
+    [selectedPrescriptions, cropGroups, appDate, comment, fertPrograms, pulvPassages, phyPassages, files.length]
+  );
+
+  // Enregistre le snapshot initial une fois le formulaire hydraté (évite les fausses alertes sur simple consultation)
+  useEffect(() => {
+    if (open && !initialFormSnapshotRef.current) {
+      initialFormSnapshotRef.current = currentFormSnapshot;
+    }
+  }, [open, currentFormSnapshot]);
+
+  // Sauvegarde automatique locale du brouillon pour une nouvelle ordonnance (résilience hors-ligne)
+  useEffect(() => {
+    if (!open || recoToEdit || duplicateMode) return;
+    if (!initialFormSnapshotRef.current || currentFormSnapshot === initialFormSnapshotRef.current) return;
+    try {
+      localStorage.setItem(
+        draftStorageKey,
+        JSON.stringify({
+          selectedPrescriptions,
+          cropGroups,
+          appDate,
+          comment,
+          fertPrograms,
+          pulvPassages,
+          phyPassages,
+          savedAt: new Date().toISOString(),
+        })
+      );
+    } catch {
+      // quota exceeded or private browsing
+    }
+  }, [open, recoToEdit, duplicateMode, currentFormSnapshot, selectedPrescriptions, cropGroups, appDate, comment, fertPrograms, pulvPassages, phyPassages]);
 
   function reset() {
     setSelectedPrescriptions(["fert_irrigation"]);
@@ -711,12 +874,35 @@ export function RecommendationForm({
   }
 
   async function submit(autoValidate = false) {
+    // Sécurité stricte : seul l'Administrateur peut auto-valider / créer des achats directement
+    const effectiveAutoValidate = Boolean(autoValidate && isAdminRole);
+    if (autoValidate && !isAdminRole) {
+      toast.error(
+        isAr
+          ? "⛔ الاعتماد المباشر مخصص للمدير فقط. يتم إرسال توصيات المهندس للمراجعة الإدارية."
+          : "⛔ Validation directe réservée à l'Administrateur. L'Ingénieur soumet ses recommandations en attente de validation."
+      );
+      return;
+    }
+
     if (!appDate) return toast.error("Date d'application requise");
     if (cropGroups.length === 0) return toast.error(t("reco.form.errorCropRequired"));
     if (selectedPrescriptions.length === 0) return toast.error(t("reco.form.errorPrescriptionRequired"));
 
-    // Vérification de sécurité agronomique : Alerte incompatibilité chimique en cuve
+    // Contrôle cohérence des durées de fertigation
+    if (anyFertDurationError) {
+      toast.error(anyFertDurationError.message);
+      return;
+    }
+
+    // Vérification de sécurité agronomique : Alerte incompatibilité chimique en cuve + DAR + Temporel
     if (selectedPrescriptions.includes("phytosanitaire")) {
+      // Garde stricte : DAR par passage avant envoi
+      if (blockingDarError) {
+        toast.error(blockingDarError);
+        return;
+      }
+
       // Garde stricte : blocage temporel (<= 14j), rotation FRAC/IRAC (< 45j / consécutif) ou quota saison
       if (blockingTemporalConflict) {
         toast.error(blockingTemporalConflict.message);
@@ -846,13 +1032,27 @@ export function RecommendationForm({
           };
         }
 
-        const shouldReValidate = autoValidate || recoToEdit.status === "acceptee";
+        // Sécurité opérationnelle : une recommandation validée/programmée (acceptee / transferee)
+        // constitue un engagement opérationnel et ne peut plus être modifiée par l'Ingénieur
+        // (dans les 3 catégories : fertigation, foliaire et phytosanitaire).
+        if (!isAdminRole && (recoToEdit.status === "acceptee" || recoToEdit.status === "transferee")) {
+          setSubmitting(false);
+          toast.error(
+            isAr
+              ? "لا يمكن تعديل توصية معتمدة أو مبرمجة بالفعل (التزام تشغيلي). يرجى نسخها لإنشاء توصية جديدة."
+              : "Modification interdite : cette recommandation est déjà validée ou programmée. Dupliquez-la pour créer une nouvelle prescription."
+          );
+          return;
+        }
+
+        const shouldReValidate = effectiveAutoValidate || (isAdminRole && recoToEdit.status === "acceptee");
+        const resolvedParcelIds = targetParcels.map((p) => p.id);
 
         await update.mutateAsync({
           id: recoToEdit.id,
           title: currentTitle,
           comment: comment.trim() || `Recommandation agronomique pour les groupes ${cropGroups.join(", ")}`,
-          parcel_ids: [],
+          parcel_ids: resolvedParcelIds,
           payload: currentPayload,
           photo_urls: [...recoToEdit.photo_urls, ...photo_urls],
           status: shouldReValidate ? "acceptee" : recoToEdit.status,
@@ -884,13 +1084,17 @@ export function RecommendationForm({
       } else {
         const cropNames = cropGroups.map((g) => t(`crop.${g}`)).join(", ");
         const autoBaseTitle = `${cropNames} - ${appDate}`;
+        const resolvedParcelIds = targetParcels.map((p) => p.id);
         let totalCreatedPurchases = 0;
+        let createdRecosCount = 0;
 
         for (const presc of selectedPrescriptions) {
           if (presc === "fert_irrigation") {
             for (const progItem of fertPrograms) {
               const activeEntries = progItem.entries.filter(e => e.items.length > 0);
-              if (activeEntries.length === 0) continue;
+              const pureFreqNum = parseFloat(progItem.pureIrrigationFrequency ?? "0") || 0;
+              const isPureWaterOnly = activeEntries.length === 0 && pureFreqNum > 0;
+              if (activeEntries.length === 0 && !isPureWaterOnly) continue;
 
               const totM =
                 progItem.irrigationTime === "1h" ? 60
@@ -900,39 +1104,42 @@ export function RecommendationForm({
                         : progItem.irrigationTime === "3h" ? 180 : 90;
               const wMin = Math.max(0, totM - progItem.injectionTime - progItem.rinsingTime);
 
-              const currentTitle = `${autoBaseTitle} (${progItem.label || "Irrigation"})`;
+              const currentTitle = isPureWaterOnly
+                ? `${autoBaseTitle} (Eau claire seule)`
+                : `${autoBaseTitle} (${progItem.label || "Irrigation"})`;
               const currentPayload = {
                 method: "irrigation",
                 crop_group: cropGroups,
                 program: {
-                  kind: "fertilisation",
+                  kind: isPureWaterOnly ? "irrigation" : "fertilisation",
                   date: appDate,
                   period: progItem.period || "matin",
-                  label: progItem.label,
-                  frequency: parseFloat(progItem.frequency) || 2,
-                  pureIrrigationFrequency: parseFloat(progItem.pureIrrigationFrequency ?? "1") || 0,
+                  label: isPureWaterOnly ? "Eau claire seule" : progItem.label,
+                  frequency: isPureWaterOnly ? 0 : (parseFloat(progItem.frequency) || 2),
+                  pureIrrigationFrequency: pureFreqNum,
                   pureIrrigationTime: progItem.pureIrrigationTime || "1h30",
-                  irrigationTime: progItem.irrigationTime,
-                  injectionTime: progItem.injectionTime,
-                  rinsingTime: progItem.rinsingTime,
-                  wettingTime: wMin,
+                  irrigationTime: isPureWaterOnly ? (progItem.pureIrrigationTime || "1h30") : progItem.irrigationTime,
+                  injectionTime: isPureWaterOnly ? 0 : progItem.injectionTime,
+                  rinsingTime: isPureWaterOnly ? 0 : progItem.rinsingTime,
+                  wettingTime: isPureWaterOnly ? 0 : wMin,
                   entries: activeEntries,
                   total: 0
                 }
               };
 
               const created = await create.mutateAsync({
-                kind: "fertilisation",
+                kind: isPureWaterOnly ? "irrigation" : "fertilisation",
                 title: currentTitle,
                 comment: comment.trim() || `Recommandation agronomique pour les groupes ${cropGroups.join(", ")}`,
-                parcel_ids: [],
+                parcel_ids: resolvedParcelIds,
                 payload: currentPayload,
                 photo_urls,
                 created_at: createdAtIso,
-                status: autoValidate ? "acceptee" : "envoyee",
+                status: effectiveAutoValidate ? "acceptee" : "envoyee",
               });
+              createdRecosCount++;
 
-              if (autoValidate && created) {
+              if (effectiveAutoValidate && created) {
                 const res = await validateRecommendationAndPurchases({
                   reco: created,
                   parcels,
@@ -974,14 +1181,15 @@ export function RecommendationForm({
                 kind: "fertilisation",
                 title: currentTitle,
                 comment: comment.trim() || `Recommandation agronomique pour les groupes ${cropGroups.join(", ")}`,
-                parcel_ids: [],
+                parcel_ids: resolvedParcelIds,
                 payload: currentPayload,
                 photo_urls,
                 created_at: createdAtIso,
-                status: autoValidate ? "acceptee" : "envoyee",
+                status: effectiveAutoValidate ? "acceptee" : "envoyee",
               });
+              createdRecosCount++;
 
-              if (autoValidate && created) {
+              if (effectiveAutoValidate && created) {
                 const res = await validateRecommendationAndPurchases({
                   reco: created,
                   parcels,
@@ -999,12 +1207,12 @@ export function RecommendationForm({
             }
           } else if (presc === "phytosanitaire") {
             // Garde stricte : blocage temporel (<= 14j), rotation FRAC/IRAC (< 45j / consécutif) ou quota saison
-      if (blockingTemporalConflict) {
-        toast.error(blockingTemporalConflict.message);
-        return;
-      }
+            if (blockingTemporalConflict) {
+              toast.error(blockingTemporalConflict.message);
+              return;
+            }
 
-      for (const traitItem of phyPassages) {
+            for (const traitItem of phyPassages) {
               const activeProducts = traitItem.products.filter(p => p.product);
               if (activeProducts.length === 0) continue;
 
@@ -1017,7 +1225,7 @@ export function RecommendationForm({
                 crop_group: cropGroups,
                 program: {
                   kind: "phytosanitaire",
-                  date: appDate,
+                  date: traitItem.date || appDate,
                   period: traitItem.period || "soir",
                   label: traitItem.label,
                   products: activeProducts,
@@ -1031,14 +1239,15 @@ export function RecommendationForm({
                 kind: "phytosanitaire",
                 title: currentTitle,
                 comment: comment.trim() || `Recommandation agronomique pour les groupes ${cropGroups.join(", ")}`,
-                parcel_ids: [],
+                parcel_ids: resolvedParcelIds,
                 payload: currentPayload,
                 photo_urls,
                 created_at: createdAtIso,
-                status: autoValidate ? "acceptee" : "envoyee",
+                status: effectiveAutoValidate ? "acceptee" : "envoyee",
               });
+              createdRecosCount++;
 
-              if (autoValidate && created) {
+              if (effectiveAutoValidate && created) {
                 const res = await validateRecommendationAndPurchases({
                   reco: created,
                   parcels,
@@ -1057,6 +1266,16 @@ export function RecommendationForm({
           }
         }
 
+        if (createdRecosCount === 0) {
+          setSubmitting(false);
+          toast.error(
+            isAr
+              ? "لم يتم إنشاء أي توصية: أضف منتجاً واحداً على الأقل أو حدّد ريّاً بالماء الصافي."
+              : "Aucune recommandation créée : ajoutez au moins un produit ou définissez un arrosage à l'eau claire."
+          );
+          return;
+        }
+
         if (duplicateMode) {
           toast.success(
             isAr
@@ -1072,6 +1291,12 @@ export function RecommendationForm({
         }
       }
 
+      try {
+        localStorage.removeItem(draftStorageKey);
+      } catch {
+        // ignore
+      }
+      setDraftRestored(false);
       reset();
       onOpenChange(false);
     } catch (e) {
@@ -1082,23 +1307,23 @@ export function RecommendationForm({
   }
 
   const currentBacEntry = fertEntries.find(e => e.bac === fertBac) || { bac: fertBac, items: [] };
+  const bacDissolutionSummary = useMemo(
+    () => computeBacTheoreticalWaterSummary(currentBacEntry.items, targetTotalHa || 1),
+    [currentBacEntry.items, targetTotalHa]
+  );
 
   const handleSafeClose = (newOpen: boolean) => {
     if (phytoAdvisorOpen) return;
     if (!newOpen) {
-      const hasData =
-        cropGroups.length > 0 ||
-        appDate !== "" ||
-        comment.trim() !== "" ||
-        fertEntries.some((e) => e.items.length > 0) ||
-        pulvItems.some((it) => it.name) ||
-        phyProducts.some((p) => p.product);
+      const isDirty =
+        Boolean(initialFormSnapshotRef.current) &&
+        currentFormSnapshot !== initialFormSnapshotRef.current;
 
-      if (hasData && !submitting) {
+      if (isDirty && !submitting) {
         const confirmClose = window.confirm(
           isAr
-            ? "هل أنت متأكد من إغلاق التوصية؟ ستفقد البيانات التي قمت بإدخالها."
-            : "Êtes-vous sûr de vouloir fermer ce formulaire ? Les données saisies seront perdues."
+            ? "هل أنت متأكد من إغلاق التوصية؟ التغييرات غير المحفوظة قد تُفقد."
+            : "Êtes-vous sûr de vouloir fermer ce formulaire ? Les modifications non enregistrées seront perdues."
         );
         if (!confirmClose) return;
       }
@@ -1477,11 +1702,25 @@ export function RecommendationForm({
                               <input
                                 type="text"
                                 disabled
-                                value={`${wettingMin} ${t("gen.minutes")}`}
-                                className="mt-1 w-full rounded border bg-muted/40 px-2 py-1.5 font-bold text-foreground text-center"
+                                value={
+                                  fertDurationCheck.valid
+                                    ? `${wettingMin} ${t("gen.minutes")}`
+                                    : `${fertDurationCheck.wettingMin} ${t("gen.minutes")}`
+                                }
+                                className={`mt-1 w-full rounded border px-2 py-1.5 font-bold text-center ${fertDurationCheck.valid
+                                  ? "bg-muted/40 text-foreground"
+                                  : "border-red-500 bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-300"
+                                  }`}
                               />
                             </label>
                           </div>
+
+                          {!fertDurationCheck.valid && (
+                            <div className="rounded-xl border border-red-400 bg-red-50 dark:bg-red-950/30 p-2.5 text-xs font-bold text-red-800 dark:text-red-200 flex items-start gap-2">
+                              <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-red-600" />
+                              <span>{isAr ? fertDurationCheck.errorAr : fertDurationCheck.errorFr}</span>
+                            </div>
+                          )}
 
                           {/* Bac Selector */}
                           <div className="space-y-1">
@@ -1569,6 +1808,34 @@ export function RecommendationForm({
                                     </div>
                                   </div>
                                 ))}
+                                {bacDissolutionSummary.minWaterLiters !== null && (
+                                  <div className="rounded-lg border border-sky-500/30 bg-sky-500/10 p-2 text-[11px] text-sky-900 dark:text-sky-200 flex flex-wrap items-center justify-between gap-1">
+                                    <span className="font-bold">
+                                      💧{" "}
+                                      {isAr
+                                        ? `الحد الأدنى النظري لماء الإذابة (الخزان ${fertBac}) :`
+                                        : `Eau minimale théorique de dissolution (Bac ${fertBac}) :`}
+                                    </span>
+                                    <span className="font-extrabold font-mono" dir="ltr">
+                                      {bacDissolutionSummary.minWaterLiters.toFixed(1)} L
+                                      <span className="font-normal opacity-80">
+                                        {" "}
+                                        ({bacDissolutionSummary.totalKg.toFixed(1)} kg ·{" "}
+                                        {targetTotalHa > 0
+                                          ? `${targetTotalHa.toFixed(2)} ha`
+                                          : isAr
+                                            ? "مرجع 1 هكتار"
+                                            : "réf. 1 ha"}
+                                        )
+                                      </span>
+                                    </span>
+                                    <span className="w-full text-[10px] opacity-80">
+                                      {isAr
+                                        ? "حساب نظري مباشر حسب ذوبانية الكتالوج (غ/ل) دون إضافة هامش افتراضي."
+                                        : "Calcul théorique direct d'après la solubilité catalogue (g/L), sans marge arbitraire ajoutée."}
+                                    </span>
+                                  </div>
+                                )}
                               </div>
                             )}
                           </div>
@@ -1869,7 +2136,7 @@ export function RecommendationForm({
                         </div>
 
                         <div className="space-y-3">
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                             <label className="block">
                               <span className="font-bold text-muted-foreground text-xs">{t("reco.sub.phyTraitName", "Nom du traitement")}</span>
                               <input
@@ -1881,6 +2148,18 @@ export function RecommendationForm({
                                 }}
                                 className="mt-1 w-full rounded border border-input bg-background px-2.5 py-1.5 text-xs font-bold"
                                 placeholder={isAr ? "مثال: معاملة 1" : "Ex: Traitement 1"}
+                              />
+                            </label>
+                            <label className="block">
+                              <span className="font-bold text-muted-foreground text-xs">
+                                {isAr ? "تاريخ هذا المرور" : "Date de ce passage"}
+                              </span>
+                              <input
+                                type="date"
+                                dir="ltr"
+                                value={phyDate || appDate}
+                                onChange={(e) => setPhyDate(e.target.value)}
+                                className="mt-1 w-full rounded border border-input bg-background px-2.5 py-1.5 text-xs font-mono font-bold"
                               />
                             </label>
                             <div className="block">
@@ -2043,7 +2322,12 @@ export function RecommendationForm({
                                     const iracFrac = getIracFracCode(p.product);
                                     const isFrac = iracFrac.includes("FRAC");
                                     const isMultiSite = iracFrac.includes("M0") || iracFrac.includes("M") || iracFrac.includes("M01") || iracFrac.includes("M04") || iracFrac.includes("M09");
-                                    const stock = getLiveStock(p.product);
+                                    const stockInfo = getLiveStockStatus(p.product);
+                                    const matchedProdStore = products.find((pr) => matchProductName(pr.name, p.product));
+                                    const isPowderOrGranule = /\b(wg|wp|sg|sp|df|wdg|poudre|granul|soufre|cuivre|bouillie)\b/i.test(p.product);
+                                    const stockUnit =
+                                      stockInfo.unit ||
+                                      (matchedProdStore?.unit === "kg" || isPowderOrGranule ? "kg" : "L");
                                     return (
                                       <div className="space-y-1.5 pt-0.5">
                                         <div className="flex flex-wrap items-center gap-1.5">
@@ -2070,10 +2354,25 @@ export function RecommendationForm({
                                             </span>
                                           )}
                                         </div>
-                                        <span className={`text-[10px] block font-semibold ${stock > 0 ? "text-emerald-600" : "text-amber-600"}`}>
-                                          {stock > 0
-                                            ? `📦 Stock dispo : ${stock.toFixed(1)} L`
-                                            : `⚠️ Rupture (0 L) — Achat requis`}
+                                        <span
+                                          className={`text-[10px] block font-semibold ${stockInfo.status === "unknown"
+                                              ? "text-muted-foreground"
+                                              : stockInfo.qty > 0
+                                                ? "text-emerald-600"
+                                                : "text-amber-600"
+                                            }`}
+                                        >
+                                          {stockInfo.status === "unknown"
+                                            ? isAr
+                                              ? `ℹ️ المخزون غير مُدرج في السجل (${stockUnit})`
+                                              : `ℹ️ Stock inconnu (non renseigné — ${stockUnit})`
+                                            : stockInfo.qty > 0
+                                              ? isAr
+                                                ? `📦 المخزون المتاح : ${stockInfo.qty.toFixed(1)} ${stockUnit}`
+                                                : `📦 Stock dispo : ${stockInfo.qty.toFixed(1)} ${stockUnit}`
+                                              : isAr
+                                                ? `⚠️ المخزون نافد (0 ${stockUnit}) — يتطلب شراء`
+                                                : `⚠️ Stock nul (0 ${stockUnit}) — Achat requis`}
                                         </span>
                                       </div>
                                     );
@@ -2152,10 +2451,10 @@ export function RecommendationForm({
                             {tankMixCheck && (
                               <div
                                 className={`rounded-2xl border-2 p-3.5 space-y-2.5 shadow-xs transition-all ${tankMixCheck.status === "compatible"
-                                    ? "bg-emerald-500/10 border-emerald-500/40 text-emerald-950 dark:text-emerald-100"
-                                    : tankMixCheck.isBlocking || tankMixCheck.status === "incompatible"
-                                      ? "bg-red-50 dark:bg-red-950/30 border-red-400 text-red-950 dark:text-red-100 ring-2 ring-red-500/20"
-                                      : "bg-amber-500/15 border-amber-500/50 text-amber-950 dark:text-amber-100"
+                                  ? "bg-emerald-500/10 border-emerald-500/40 text-emerald-950 dark:text-emerald-100"
+                                  : tankMixCheck.isBlocking || tankMixCheck.status === "incompatible"
+                                    ? "bg-red-50 dark:bg-red-950/30 border-red-400 text-red-950 dark:text-red-100 ring-2 ring-red-500/20"
+                                    : "bg-amber-500/15 border-amber-500/50 text-amber-950 dark:text-amber-100"
                                   }`}
                               >
                                 <div className="flex items-start justify-between gap-2">
@@ -2174,10 +2473,10 @@ export function RecommendationForm({
                                   </div>
                                   <span
                                     className={`shrink-0 text-[10px] font-black uppercase px-2.5 py-1 rounded-full border shadow-xs ${tankMixCheck.status === "compatible"
-                                        ? "bg-emerald-500/20 text-emerald-800 dark:text-emerald-200 border-emerald-500/30"
-                                        : tankMixCheck.isBlocking || tankMixCheck.status === "incompatible"
-                                          ? "bg-red-600 text-white border-red-700 animate-pulse"
-                                          : "bg-amber-500/20 text-amber-800 dark:text-amber-200 border-amber-500/40"
+                                      ? "bg-emerald-500/20 text-emerald-800 dark:text-emerald-200 border-emerald-500/30"
+                                      : tankMixCheck.isBlocking || tankMixCheck.status === "incompatible"
+                                        ? "bg-red-600 text-white border-red-700 animate-pulse"
+                                        : "bg-amber-500/20 text-amber-800 dark:text-amber-200 border-amber-500/40"
                                       }`}
                                   >
                                     {tankMixCheck.status === "compatible"
@@ -2191,10 +2490,10 @@ export function RecommendationForm({
                                 {tankMixCheck.advice && (
                                   <div
                                     className={`flex items-start gap-2 rounded-xl p-2.5 text-xs font-semibold ${tankMixCheck.status === "compatible"
-                                        ? "bg-emerald-500/15 text-emerald-900 dark:text-emerald-200"
-                                        : tankMixCheck.isBlocking || tankMixCheck.status === "incompatible"
-                                          ? "bg-red-100/80 dark:bg-red-900/40 text-red-900 dark:text-red-100 font-bold"
-                                          : "bg-amber-500/20 text-amber-900 dark:text-amber-200"
+                                      ? "bg-emerald-500/15 text-emerald-900 dark:text-emerald-200"
+                                      : tankMixCheck.isBlocking || tankMixCheck.status === "incompatible"
+                                        ? "bg-red-100/80 dark:bg-red-900/40 text-red-900 dark:text-red-100 font-bold"
+                                        : "bg-amber-500/20 text-amber-900 dark:text-amber-200"
                                       }`}
                                   >
                                     <span className="shrink-0 text-base">{tankMixCheck.status === "compatible" ? "📋" : "💡"}</span>
@@ -2280,6 +2579,42 @@ export function RecommendationForm({
                               </div>
                             )}
 
+                            {/* Bannière ROUGE bloquante : DAR par passage avant envoi */}
+                            {!darCheck.isCompliant && darCheck.blockingErrors.length > 0 && (
+                              <div className="space-y-2">
+                                {darCheck.blockingErrors.map((err, dIdx) => (
+                                  <div
+                                    key={`dar-block-${dIdx}`}
+                                    className="rounded-2xl border-2 border-red-400 bg-red-50 dark:bg-red-950/30 p-3.5 text-red-950 dark:text-red-100 ring-2 ring-red-500/20 space-y-1 shadow-xs"
+                                  >
+                                    <div className="flex items-start justify-between gap-2">
+                                      <div className="flex items-start gap-2 min-w-0">
+                                        <span className="text-xl shrink-0">⏳</span>
+                                        <p className="text-xs font-bold leading-relaxed break-words">{err}</p>
+                                      </div>
+                                      <span className="shrink-0 text-[10px] font-black uppercase px-2.5 py-1 rounded-full bg-red-600 text-white border border-red-700 animate-pulse">
+                                        {isAr ? "⛔ حظر DAR" : "⛔ DAR Bloquant"}
+                                      </span>
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+
+                            {darCheck.isCompliant && darCheck.warnings.length > 0 && (
+                              <div className="space-y-1.5">
+                                {darCheck.warnings.map((warn, wIdx) => (
+                                  <div
+                                    key={`dar-warn-${wIdx}`}
+                                    className="rounded-xl border border-amber-400 bg-amber-50 dark:bg-amber-950/30 p-2.5 text-xs font-semibold text-amber-900 dark:text-amber-200 flex items-start gap-2"
+                                  >
+                                    <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-amber-600" />
+                                    <span className="break-words">{warn}</span>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+
                             {phyProducts.length === 1 ? (
                               <button
                                 type="button"
@@ -2352,43 +2687,70 @@ export function RecommendationForm({
             </div>
 
             <div className="flex flex-col gap-2 pt-2 w-full min-w-0">
-              <button
-                type="button"
-                onClick={() => submit(true)}
-                disabled={submitting || anyPhytoBlocking}
-                className={`inline-flex min-h-11 w-full max-w-full box-border items-center justify-center gap-2 rounded-xl text-white font-bold text-xs uppercase px-3 py-2 text-center whitespace-normal active:scale-95 disabled:opacity-60 disabled:cursor-not-allowed shadow-md transition ${
-                  anyPhytoBlocking ? "bg-red-600" : "bg-emerald-600 hover:bg-emerald-700"
-                }`}
-              >
-                <CheckCircle2 className="h-4 w-4 shrink-0" />
-                <span>
-                  {blockingTankMix
-                    ? blockingTankMix.check.isDoubleEmploi
-                      ? (isAr ? "⛔ مرفوض: تكرار نفس المادة الفعالة" : "⛔ Bloqué : Double emploi de matière active")
-                      : (isAr ? "⛔ مرفوض: تعارض كيميائي في الخزان" : "⛔ Bloqué : Incompatibilité Tank-Mix")
-                    : blockingTemporalConflict
-                      ? blockingTemporalConflict.rule === "interval_14d"
-                        ? (isAr ? "⛔ مرفوض: تكرار خلال ≤ 14 يوماً" : "⛔ Bloqué : Répétition ≤ 14 jours")
-                        : blockingTemporalConflict.rule === "quota_season"
-                          ? (isAr ? "⛔ مرفوض: تم تجاوز الحد السنوي" : "⛔ Bloqué : Quota annuel dépassé")
-                          : (isAr ? "⛔ مرفوض: نفس مجموعة المقاومة FRAC/IRAC" : "⛔ Bloqué : Rotation FRAC/IRAC obligatoire")
-                      : submitting
-                        ? (isAr ? "جارٍ الاعتماد..." : "Validation en cours...")
-                        : duplicateMode
-                          ? (isAr ? "تفعيل التوصية المنسوخة مع الشراء" : "Valider la copie & ses Achats")
-                          : (isAr ? "اعتماد التوصية والمشتريات (الشهر السابق)" : "Valider Recommandation & Achats (Mois précédent)")}
-                </span>
-              </button>
+              {draftRestored && !recoToEdit && !duplicateMode && (
+                <div className="flex items-center justify-between gap-2 rounded-xl border border-sky-400/50 bg-sky-50 dark:bg-sky-950/30 px-3 py-2 text-[11px] text-sky-900 dark:text-sky-200">
+                  <span className="font-semibold">
+                    💾 {isAr ? "تم استرجاع مسودة محلية غير مرسلة." : "Brouillon local restauré automatiquement."}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      try {
+                        localStorage.removeItem(draftStorageKey);
+                      } catch {
+                        // ignore
+                      }
+                      setDraftRestored(false);
+                      reset();
+                    }}
+                    className="font-bold underline hover:opacity-80 shrink-0"
+                  >
+                    {isAr ? "مسح المسودة" : "Effacer"}
+                  </button>
+                </div>
+              )}
+
+              {isAdminRole && (
+                <button
+                  type="button"
+                  onClick={() => submit(true)}
+                  disabled={submitting || anyPhytoBlocking}
+                  className={`inline-flex min-h-11 w-full max-w-full box-border items-center justify-center gap-2 rounded-xl text-white font-bold text-xs uppercase px-3 py-2 text-center whitespace-normal active:scale-95 disabled:opacity-60 disabled:cursor-not-allowed shadow-md transition ${anyPhytoBlocking ? "bg-red-600" : "bg-emerald-600 hover:bg-emerald-700"
+                    }`}
+                >
+                  <CheckCircle2 className="h-4 w-4 shrink-0" />
+                  <span>
+                    {blockingTankMix
+                      ? blockingTankMix.check.isDoubleEmploi
+                        ? (isAr ? "⛔ مرفوض: تكرار نفس المادة الفعالة" : "⛔ Bloqué : Double emploi de matière active")
+                        : (isAr ? "⛔ مرفوض: تعارض كيميائي في الخزان" : "⛔ Bloqué : Incompatibilité Tank-Mix")
+                      : blockingDarError
+                        ? (isAr ? "⛔ مرفوض: تجاوز فترة الأمان قبل الجني (DAR)" : "⛔ Bloqué : Délai Avant Récolte (DAR) dépassé")
+                        : anyFertDurationError
+                          ? (isAr ? "⛔ مرفوض: مدد الري غير متناسقة" : "⛔ Bloqué : Durées de fertigation incohérentes")
+                          : blockingTemporalConflict
+                            ? blockingTemporalConflict.rule === "interval_14d"
+                              ? (isAr ? "⛔ مرفوض: تكرار خلال ≤ 14 يوماً" : "⛔ Bloqué : Répétition ≤ 14 jours")
+                              : blockingTemporalConflict.rule === "quota_season"
+                                ? (isAr ? "⛔ مرفوض: تم تجاوز الحد السنوي" : "⛔ Bloqué : Quota annuel dépassé")
+                                : (isAr ? "⛔ مرفوض: نفس مجموعة المقاومة FRAC/IRAC" : "⛔ Bloqué : Rotation FRAC/IRAC obligatoire")
+                            : submitting
+                              ? (isAr ? "جارٍ الاعتماد..." : "Validation en cours...")
+                              : duplicateMode
+                                ? (isAr ? "تفعيل التوصية المنسوخة مع الشراء" : "Valider la copie & ses Achats")
+                                : (isAr ? "اعتماد التوصية والمشتريات (الشهر السابق)" : "Valider Recommandation & Achats (Mois précédent)")}
+                  </span>
+                </button>
+              )}
 
               <button
                 type="button"
                 onClick={() => submit(false)}
                 disabled={submitting || anyPhytoBlocking}
-                className={`inline-flex min-h-10 w-full max-w-full box-border items-center justify-center gap-2 rounded-xl border text-xs font-bold uppercase px-3 py-2 text-center whitespace-normal active:scale-95 disabled:opacity-60 disabled:cursor-not-allowed transition ${
-                  anyPhytoBlocking
-                    ? "border-red-400 bg-red-50 text-red-700 dark:bg-red-950/30 dark:text-red-300"
-                    : "border-primary/40 bg-primary/10 text-primary hover:bg-primary/20"
-                }`}
+                className={`inline-flex min-h-10 w-full max-w-full box-border items-center justify-center gap-2 rounded-xl border text-xs font-bold uppercase px-3 py-2 text-center whitespace-normal active:scale-95 disabled:opacity-60 disabled:cursor-not-allowed transition ${anyPhytoBlocking
+                  ? "border-red-400 bg-red-50 text-red-700 dark:bg-red-950/30 dark:text-red-300"
+                  : "border-primary/40 bg-primary/10 text-primary hover:bg-primary/20"
+                  }`}
               >
                 <Send className="h-3.5 w-3.5 shrink-0" />
                 <span>
@@ -2396,21 +2758,25 @@ export function RecommendationForm({
                     ? blockingTankMix.check.isDoubleEmploi
                       ? (isAr ? "⛔ مرفوض: تكرار نفس المادة الفعالة" : "⛔ Bloqué : Double emploi de matière active")
                       : (isAr ? "⛔ مرفوض: تعارض كيميائي في الخزان" : "⛔ Bloqué : Incompatibilité Tank-Mix")
-                    : blockingTemporalConflict
-                      ? blockingTemporalConflict.rule === "interval_14d"
-                        ? (isAr ? "⛔ مرفوض: تكرار خلال ≤ 14 يوماً" : "⛔ Bloqué : Répétition ≤ 14 jours")
-                        : blockingTemporalConflict.rule === "quota_season"
-                          ? (isAr ? "⛔ مرفوض: تم تجاوز الحد السنوي" : "⛔ Bloqué : Quota annuel dépassé")
-                          : (isAr ? "⛔ مرفوض: نفس مجموعة المقاومة FRAC/IRAC" : "⛔ Bloqué : Rotation FRAC/IRAC obligatoire")
-                      : submitting
-                        ? t("gen.sending")
-                        : duplicateMode
-                          ? (isAr ? "حفظ التوصية المنسوخة (قيد الانتظار)" : "Créer la recommandation dupliquée (En attente)")
-                          : recoToEdit
-                            ? t("reco.form.saveChanges")
-                            : isAr
-                              ? `${t("reco.form.submit")} (قيد الانتظار)`
-                              : `${t("reco.form.submit")} (En attente)`}
+                    : blockingDarError
+                      ? (isAr ? "⛔ مرفوض: تجاوز فترة الأمان قبل الجني (DAR)" : "⛔ Bloqué : Délai Avant Récolte (DAR) dépassé")
+                      : anyFertDurationError
+                        ? (isAr ? "⛔ مرفوض: مدد الري غير متناسقة" : "⛔ Bloqué : Durées de fertigation incohérentes")
+                        : blockingTemporalConflict
+                          ? blockingTemporalConflict.rule === "interval_14d"
+                            ? (isAr ? "⛔ مرفوض: تكرار خلال ≤ 14 يوماً" : "⛔ Bloqué : Répétition ≤ 14 jours")
+                            : blockingTemporalConflict.rule === "quota_season"
+                              ? (isAr ? "⛔ مرفوض: تم تجاوز الحد السنوي" : "⛔ Bloqué : Quota annuel dépassé")
+                              : (isAr ? "⛔ مرفوض: نفس مجموعة المقاومة FRAC/IRAC" : "⛔ Bloqué : Rotation FRAC/IRAC obligatoire")
+                          : submitting
+                            ? t("gen.sending")
+                            : duplicateMode
+                              ? (isAr ? "حفظ التوصية المنسوخة (قيد الانتظار)" : "Créer la recommandation dupliquée (En attente)")
+                              : recoToEdit
+                                ? t("reco.form.saveChanges")
+                                : isAr
+                                  ? `${t("reco.form.submit")} (قيد الانتظار)`
+                                  : `${t("reco.form.submit")} (En attente)`}
                 </span>
               </button>
 
@@ -2597,6 +2963,7 @@ export function RecommendationForm({
         open={phytoAdvisorOpen}
         onOpenChange={setPhytoAdvisorOpen}
         cropGroup={cropGroups[0]}
+        plannedDate={phyDate || appDate}
         initialSpecies={(() => {
           const joined = cropGroups.map((g) => String(g).toLowerCase()).join(" ");
           if (joined.includes("oliv") || /\bp[1-4]\b/.test(joined)) return "olivier";

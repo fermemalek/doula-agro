@@ -55,6 +55,104 @@ export function computeDynamicChillPortions(hourlyTempsC: number[]): number {
   return Math.round(cp * 10) / 10;
 }
 
+export interface SanitizedChillSeries {
+  cleanTemps: number[];
+  firstTimestamp: string | null;
+  lastTimestamp: string | null;
+  validHours: number;
+  missingHours: number;
+  excludedFutureHours: number;
+}
+
+/**
+ * Assainit une série horaire (time[], temperature_2m[]) :
+ * - Exclut strictement toute heure future (> now)
+ * - Déduplique les horodatages horaires identiques
+ * - Trie chronologiquement et compte les lacunes / valeurs nulles
+ */
+export function sanitizeHourlyChillSeries(
+  times: string[] | undefined,
+  temps: Array<number | null | undefined> | undefined,
+  nowMs: number = Date.now()
+): SanitizedChillSeries {
+  if (!Array.isArray(temps) || temps.length === 0) {
+    return {
+      cleanTemps: [],
+      firstTimestamp: null,
+      lastTimestamp: null,
+      validHours: 0,
+      missingHours: 0,
+      excludedFutureHours: 0,
+    };
+  }
+
+  // Si les timestamps ne sont pas fournis, conserver uniquement les valeurs numériques valides
+  if (!Array.isArray(times) || times.length === 0) {
+    const cleanTemps: number[] = [];
+    let missingHours = 0;
+    for (const v of temps) {
+      if (v === null || v === undefined || Number.isNaN(v)) {
+        missingHours++;
+      } else {
+        cleanTemps.push(v);
+      }
+    }
+    return {
+      cleanTemps,
+      firstTimestamp: null,
+      lastTimestamp: null,
+      validHours: cleanTemps.length,
+      missingHours,
+      excludedFutureHours: 0,
+    };
+  }
+
+  const dedupMap = new Map<string, number | null>();
+  let excludedFutureHours = 0;
+  const len = Math.min(times.length, temps.length);
+
+  for (let i = 0; i < len; i++) {
+    const rawTime = String(times[i] || "").trim();
+    if (!rawTime) continue;
+    const parsedMs = Date.parse(rawTime);
+    if (!Number.isNaN(parsedMs) && parsedMs > nowMs) {
+      excludedFutureHours++;
+      continue;
+    }
+    const rawVal = temps[i];
+    const numVal = rawVal === null || rawVal === undefined || Number.isNaN(Number(rawVal)) ? null : Number(rawVal);
+    // Déduplication par horodatage : préférer une valeur non nulle si doublon
+    if (!dedupMap.has(rawTime) || dedupMap.get(rawTime) === null) {
+      dedupMap.set(rawTime, numVal);
+    }
+  }
+
+  const sortedEntries = Array.from(dedupMap.entries()).sort((a, b) => a[0].localeCompare(b[0]));
+  const cleanTemps: number[] = [];
+  let missingHours = 0;
+  let firstTimestamp: string | null = null;
+  let lastTimestamp: string | null = null;
+
+  for (const [ts, val] of sortedEntries) {
+    if (val === null) {
+      missingHours++;
+    } else {
+      if (!firstTimestamp) firstTimestamp = ts;
+      lastTimestamp = ts;
+      cleanTemps.push(val);
+    }
+  }
+
+  return {
+    cleanTemps,
+    firstTimestamp,
+    lastTimestamp,
+    validHours: cleanTemps.length,
+    missingHours,
+    excludedFutureHours,
+  };
+}
+
 interface GeneralSettings {
   latitude: number;
   longitude: number;
@@ -190,6 +288,13 @@ export function ChillHoursComparator({
   const [warmHoursCount, setWarmHoursCount] = useState<number>(0);
   const [lastUpdated, setLastUpdated] = useState<string>("");
   const [totalHoursAnalyzed, setTotalHoursAnalyzed] = useState<number>(0);
+  const [dataSource, setDataSource] = useState<"loading" | "archive" | "fallback_partial" | "unavailable">("loading");
+  const [coverageMeta, setCoverageMeta] = useState<{
+    firstTimestamp: string | null;
+    lastTimestamp: string | null;
+    missingHours: number;
+    excludedFutureHours: number;
+  }>({ firstTimestamp: null, lastTimestamp: null, missingHours: 0, excludedFutureHours: 0 });
 
   const saveGeneralSettings = (settings: GeneralSettings) => {
     setGeneralSettings(settings);
@@ -249,43 +354,55 @@ export function ChillHoursComparator({
 
   const fetchHourlyWeatherData = useCallback(async () => {
     setLoading(true);
+    setDataSource("loading");
     try {
       const today = new Date().toISOString().split("T")[0];
       const start = generalSettings.startDate;
       const urlArchive = `https://archive-api.open-meteo.com/v1/archive?latitude=${generalSettings.latitude}&longitude=${generalSettings.longitude}&start_date=${start}&end_date=${today}&hourly=temperature_2m&timezone=auto`;
 
-      let temps: number[] = [];
-      let success = false;
+      let sanitized: SanitizedChillSeries | null = null;
+      let resolvedSource: "archive" | "fallback_partial" | "unavailable" = "unavailable";
 
       try {
         const resArchive = await fetch(urlArchive);
         if (resArchive.ok) {
           const dataArchive = await resArchive.json();
-          if (Array.isArray(dataArchive.hourly?.temperature_2m) && dataArchive.hourly.temperature_2m.length > 0) {
-            temps = dataArchive.hourly.temperature_2m;
-            success = true;
+          const s = sanitizeHourlyChillSeries(dataArchive.hourly?.time, dataArchive.hourly?.temperature_2m);
+          if (s.validHours > 0) {
+            sanitized = s;
+            resolvedSource = "archive";
           }
         }
       } catch (err) {
         console.warn("Archive fetch skipped, falling back to forecast:", err);
       }
 
-      if (!success || temps.length === 0) {
+      if (!sanitized || sanitized.validHours === 0) {
         const urlForecast = `https://api.open-meteo.com/v1/forecast?latitude=${generalSettings.latitude}&longitude=${generalSettings.longitude}&hourly=temperature_2m&past_days=14&timezone=auto`;
         const resForecast = await fetch(urlForecast);
         if (resForecast.ok) {
           const dataForecast = await resForecast.json();
-          if (Array.isArray(dataForecast.hourly?.temperature_2m)) {
-            temps = dataForecast.hourly.temperature_2m;
-            success = true;
+          const s = sanitizeHourlyChillSeries(dataForecast.hourly?.time, dataForecast.hourly?.temperature_2m);
+          if (s.validHours > 0) {
+            sanitized = s;
+            resolvedSource = "fallback_partial";
           }
         }
       }
 
-      if (success && temps.length > 0) {
-        computeAllModels(temps);
+      if (sanitized && sanitized.validHours > 0) {
+        computeAllModels(sanitized.cleanTemps);
+        setDataSource(resolvedSource);
+        setCoverageMeta({
+          firstTimestamp: sanitized.firstTimestamp,
+          lastTimestamp: sanitized.lastTimestamp,
+          missingHours: sanitized.missingHours,
+          excludedFutureHours: sanitized.excludedFutureHours,
+        });
         setLastUpdated(new Date().toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" }));
       } else {
+        setDataSource("unavailable");
+        setCoverageMeta({ firstTimestamp: null, lastTimestamp: null, missingHours: 0, excludedFutureHours: 0 });
         toast.error(
           isAr
             ? "تعذر جلب درجات الحرارة الساعية"
@@ -293,6 +410,7 @@ export function ChillHoursComparator({
         );
       }
     } catch {
+      setDataSource("unavailable");
       toast.error(isAr ? "خطأ في الاتصال بالإنترنت" : "Erreur réseau : vérifiez la connexion Internet.");
     } finally {
       setLoading(false);
@@ -414,9 +532,8 @@ export function ChillHoursComparator({
             <button
               type="button"
               onClick={() => setShowConfig(!showConfig)}
-              className={`inline-flex h-8 w-8 items-center justify-center rounded-xl border transition ${
-                showConfig ? "bg-primary text-primary-foreground border-primary" : "bg-background hover:bg-muted"
-              }`}
+              className={`inline-flex h-8 w-8 items-center justify-center rounded-xl border transition ${showConfig ? "bg-primary text-primary-foreground border-primary" : "bg-background hover:bg-muted"
+                }`}
               title={isAr ? "الإعدادات" : "Paramètres"}
             >
               <Settings className="h-3.5 w-3.5" />
@@ -565,8 +682,62 @@ export function ChillHoursComparator({
                 {isAr ? "جارٍ حساب ساعات البرودة من محطة الأرصاد..." : "Calcul des heures de froid en cours..."}
               </p>
             </div>
+          ) : dataSource === "unavailable" ? (
+            <div className="rounded-2xl border-2 border-slate-300 dark:border-slate-700 bg-muted/40 p-6 text-center space-y-2">
+              <p className="text-sm font-black text-foreground">
+                {isAr ? "بيانات ساعات البرودة غير متوفرة حالياً" : "Données heures de froid indisponibles"}
+              </p>
+              <p className="text-xs text-muted-foreground">
+                {isAr
+                  ? "تعذر جلب السجل الساعي من مزود الأرصاد. لا يُعرض أي تراكم صفري مضلل."
+                  : "Impossible de charger la série horaire météo. Aucun cumul à zéro n'est affiché par défaut."}
+              </p>
+            </div>
           ) : (
             <>
+              {/* Bandeau transparence : Source, Période réellement couverte, Lacunes & Dernière donnée */}
+              <div
+                className={`rounded-xl border px-3 py-2 text-[11px] flex flex-wrap items-center justify-between gap-2 ${dataSource === "fallback_partial"
+                    ? "bg-amber-500/10 border-amber-500/40 text-amber-900 dark:text-amber-200"
+                    : "bg-muted/40 border-border text-muted-foreground"
+                  }`}
+              >
+                <div className="flex flex-wrap items-center gap-1.5 font-bold">
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-[10px] font-black ${dataSource === "fallback_partial"
+                        ? "bg-amber-600 text-white"
+                        : "bg-emerald-600 text-white"
+                      }`}
+                  >
+                    {dataSource === "fallback_partial"
+                      ? isAr
+                        ? "وضع احتياطي جزئي (14 يوماً — تغطية غير مكتملة)"
+                        : "Secours partiel (14 j — cumul incomplet)"
+                      : isAr
+                        ? "أرشيف Open-Meteo"
+                        : "Archive Open-Meteo"}
+                  </span>
+                  {coverageMeta.firstTimestamp && coverageMeta.lastTimestamp && (
+                    <span dir="ltr">
+                      {coverageMeta.firstTimestamp.slice(0, 10)} → {coverageMeta.lastTimestamp.slice(0, 10)} ({totalHoursAnalyzed} h
+                      {coverageMeta.missingHours > 0 ? ` · ${coverageMeta.missingHours} lacunes` : ""})
+                    </span>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-2 text-[10px]">
+                  {coverageMeta.lastTimestamp && (
+                    <span dir="ltr">
+                      {isAr ? "آخر رصد:" : "Dernière donnée:"} {coverageMeta.lastTimestamp.replace("T", " ").slice(0, 16)}
+                    </span>
+                  )}
+                  {lastUpdated && (
+                    <span dir="ltr">
+                      · {isAr ? "حساب:" : "Calcul:"} {lastUpdated}
+                    </span>
+                  )}
+                </div>
+              </div>
+
               {/* 3 modèles côte à côte (zéro troncature sur mobile) */}
               <div className="grid grid-cols-3 gap-2 sm:gap-3">
                 {/* 1. Dynamique (Chill Portions — CP, mis en avant en violet) */}

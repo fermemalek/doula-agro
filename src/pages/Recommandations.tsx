@@ -411,6 +411,7 @@ function RecommandationsPageContent() {
     let totalTasks = 0;
     let totalPurchases = 0;
     const errors: string[] = [];
+    const collectedWarnings: string[] = [];
 
     try {
       for (const r of recosToRun) {
@@ -433,6 +434,9 @@ function RecommandationsPageContent() {
           successCount++;
           totalTasks += res.clonedCount;
           totalPurchases += res.createdPurchasesCount;
+          if (Array.isArray(res.warnings) && res.warnings.length > 0) {
+            collectedWarnings.push(...res.warnings);
+          }
         } catch (err: any) {
           errors.push(`${r.title}: ${err?.message || "Erreur"}`);
         }
@@ -443,6 +447,10 @@ function RecommandationsPageContent() {
           `${successCount} recommandation(s) ${mode === "execute" ? "validée(s) & exécutée(s)" : "planifiée(s)"} (début ${values.customStartHour} · fert. ${values.customFertIrrigationTime} · eau claire ${values.customPureIrrigationTime}) — ${totalTasks} tâche(s)${totalPurchases > 0 ? `, ${totalPurchases} achat(s) complémentaire(s)` : ", stock Agrimax suffisant"}.`
         );
         setSelectedRecoIds(new Set());
+      }
+      if (collectedWarnings.length > 0) {
+        const uniqueWarnings = Array.from(new Set(collectedWarnings));
+        toast.warning(uniqueWarnings.join("\n"));
       }
       if (errors.length > 0) {
         toast.error(`${errors.length} erreur(s) :\n${errors.join("\n")}`);
@@ -496,7 +504,9 @@ function RecommandationsPageContent() {
     if (r.status === "acceptee") {
       const matchingProgs = allPrograms.filter(p => p.reco_id === r.id || p.payload?.reco_id === r.id);
       if (matchingProgs.length > 0) {
-        const allExecuted = matchingProgs.every(p => p.status === "execute" || p.executedAt !== undefined || p.executed_at !== null);
+        const allExecuted = matchingProgs.every(
+          (p) => p.status === "execute" || Boolean(p.executedAt) || Boolean(p.executed_at)
+        );
         if (allExecuted) {
           return {
             label: isAr ? "منفّذة" : "Exécuté",
@@ -534,11 +544,13 @@ function RecommandationsPageContent() {
   };
 
   function handleDeleteAll() {
+    if (displayRole !== "admin") return;
     setDeleteLinkedParcelPhyto(true);
     setDeleteAllDialogOpen(true);
   }
 
   async function confirmDeleteAll() {
+    if (displayRole !== "admin") return;
     setDeleteAllDialogOpen(false);
     setDeletingAll(true);
     try {
@@ -608,6 +620,7 @@ function RecommandationsPageContent() {
   }
 
   async function handleResetHistory() {
+    if (displayRole !== "admin") return;
     if (!window.confirm("Voulez-vous réinitialiser TOUT l'historique d'application des recommandations ? Les programmes exécutés et achats automatiques seront effacés, et toutes les recommandations repasseront au statut 'Envoyée'.")) return;
     setResettingHistory(true);
     try {
@@ -864,7 +877,7 @@ function RecommandationsPageContent() {
                     : isAr ? "استيراد Excel" : "Importer Excel"}
                 </button>
               )}
-              {list.length > 0 && (
+              {displayRole === "admin" && list.length > 0 && (
                 <>
                   <button
                     onClick={handleResetHistory}
@@ -1315,15 +1328,7 @@ function RecommandationsPageContent() {
             return (
               <li
                 key={r.id}
-                onClick={() => {
-                  if (displayRole === "ingenieur") {
-                    setEditingReco(r);
-                    setIsDuplicate(false);
-                    setFormOpen(true);
-                  } else {
-                    setDetail(r);
-                  }
-                }}
+                onClick={() => setDetail(r)}
                 className={`w-full max-w-full min-w-0 overflow-hidden flex flex-col gap-2.5 cursor-pointer rounded-2xl border p-3.5 shadow-xs transition active:scale-[0.99] hover:shadow-md ${config.cardTone} ${selectedRecoIds.has(r.id) ? "ring-2 ring-primary border-primary bg-primary/10" : ""
                   }`}
               >
@@ -1459,6 +1464,7 @@ function RecommandationsPageContent() {
                               <strong>{eq.productName}</strong> ({eq.available} {eq.unit} · {eq.activeIngredient} —{" "}
                               {isAr ? "يرجى التحقق من التركيز" : "vérifier concentration"})
                             </span>
+                            {(displayRole === "admin" || isPending) && (
                             <button
                               type="button"
                               onClick={async (e) => {
@@ -1499,6 +1505,7 @@ function RecommandationsPageContent() {
                             >
                               {isAr ? "استبدال" : "Substituer"}
                             </button>
+                            )}
                           </div>
                         );
                       })}
@@ -1606,6 +1613,7 @@ function RecommandationsPageContent() {
                         <span>{isAr ? "نسخ" : "Dupliquer"}</span>
                       </button>
 
+                      {(displayRole === "admin" || isPending) && (
                       <button
                         type="button"
                         onClick={async (e) => {
@@ -1631,6 +1639,7 @@ function RecommandationsPageContent() {
                         <Trash2 className="h-3.5 w-3.5" />
                         <span className="sm:hidden">{isAr ? "حذف" : "Supprimer"}</span>
                       </button>
+                      )}
                     </div>
                   </div>
                 )}

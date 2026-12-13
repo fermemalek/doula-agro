@@ -69,6 +69,41 @@ interface OpenMeteoData {
   };
 }
 
+export interface SprayEvaluationResult {
+  status: "favorable" | "unfavorable" | "unavailable";
+  windKmh: number | null;
+  precipMm: number | null;
+  reason: "ok" | "rain" | "wind" | "missing_data";
+}
+
+/**
+ * Évalue l'aptitude à la pulvérisation depuis Open-Meteo (wind_speed_10m déjà en km/h).
+ * - Ne remplace JAMAIS une valeur manquante par 0 (évite tout faux feu vert).
+ * - Compare sans arrondi préalable contre le seuil de vigilance écran (15 km/h).
+ * Note métier : seuil écran Météo = 15 km/h (vigilance) ; seuil report planification = 20 km/h (safety-checks.ts).
+ */
+export function evaluateOpenMeteoSprayStatus(
+  rawWindKmh: number | null | undefined,
+  rawPrecipMm: number | null | undefined,
+  windLimitKmh: number = WIND_LIMIT_KMH
+): SprayEvaluationResult {
+  const windKmh =
+    typeof rawWindKmh === "number" && Number.isFinite(rawWindKmh) ? rawWindKmh : null;
+  const precipMm =
+    typeof rawPrecipMm === "number" && Number.isFinite(rawPrecipMm) ? rawPrecipMm : null;
+
+  if (windKmh === null || precipMm === null) {
+    return { status: "unavailable", windKmh, precipMm, reason: "missing_data" };
+  }
+  if (precipMm > 0) {
+    return { status: "unfavorable", windKmh, precipMm, reason: "rain" };
+  }
+  if (windKmh >= windLimitKmh) {
+    return { status: "unfavorable", windKmh, precipMm, reason: "wind" };
+  }
+  return { status: "favorable", windKmh, precipMm, reason: "ok" };
+}
+
 async function fetchFarmMeteo(): Promise<OpenMeteoData> {
   const url = `https://api.open-meteo.com/v1/forecast?latitude=${LAT}&longitude=${LON}&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,precipitation,weather_code,wind_speed_10m,wind_direction_10m&hourly=temperature_2m,relative_humidity_2m,precipitation_probability,weather_code,wind_speed_10m&daily=weather_code,temperature_2m_max,temperature_2m_min,apparent_temperature_max,precipitation_sum,precipitation_probability_max,wind_speed_10m_max,et0_fao_evapotranspiration,sunrise,sunset&timezone=auto&forecast_days=7`;
   const res = await fetch(url);
@@ -381,10 +416,16 @@ export default function MeteoPage() {
     (meteo?.daily?.precipitation_sum?.[0] ?? 0) + (meteo?.daily?.precipitation_sum?.[1] ?? 0);
   const todayEt0 = meteo?.daily?.et0_fao_evapotranspiration?.[0] ?? 0;
 
-  // Indicateur d'aptitude à la pulvérisation (Vent < 15 km/h et pluie = 0)
-  const windKmh = (meteo?.current?.wind_speed_10m ?? 0) * 3.6;
-  const currentPrecip = meteo?.current?.precipitation ?? 0;
-  const isSprayConditionOk = windKmh < WIND_LIMIT_KMH && currentPrecip === 0;
+  // Indicateur d'aptitude à la pulvérisation : Open-Meteo renvoie déjà wind_speed_10m en km/h (ne PAS multiplier par 3.6).
+  // Seuils distincts documentés : vigilance écran = 15 km/h (WIND_LIMIT_KMH) ; report planification = 20 km/h (safety-checks.ts).
+  const sprayEval = evaluateOpenMeteoSprayStatus(
+    meteo?.current?.wind_speed_10m,
+    meteo?.current?.precipitation,
+    WIND_LIMIT_KMH
+  );
+  const windKmh = sprayEval.windKmh;
+  const currentPrecip = sprayEval.precipMm;
+  const isSprayConditionOk = sprayEval.status === "favorable";
 
   const weatherMeta = getWeatherDesc(meteo?.current?.weather_code ?? 0, isAr);
   const WeatherIcon = weatherMeta.icon;
@@ -442,8 +483,8 @@ export default function MeteoPage() {
             type="button"
             onClick={handleHeaderSettings}
             className={`h-9 w-9 rounded-2xl active:scale-95 transition flex items-center justify-center cursor-pointer ${activeTab === "chill" && chillConfigOpen
-                ? "bg-amber-400 text-emerald-950"
-                : "bg-white/15 hover:bg-white/25 text-white"
+              ? "bg-amber-400 text-emerald-950"
+              : "bg-white/15 hover:bg-white/25 text-white"
               }`}
             title={isAr ? "الإعدادات" : "Paramètres"}
             aria-label={isAr ? "الإعدادات" : "Paramètres"}
@@ -462,8 +503,8 @@ export default function MeteoPage() {
           type="button"
           onClick={() => setActiveTab("realtime")}
           className={`py-2.5 px-1.5 rounded-xl text-[11px] sm:text-xs font-black whitespace-nowrap transition-all cursor-pointer ${activeTab === "realtime"
-              ? "bg-emerald-800 text-white shadow-sm"
-              : "text-muted-foreground hover:text-foreground hover:bg-background/60"
+            ? "bg-emerald-800 text-white shadow-sm"
+            : "text-muted-foreground hover:text-foreground hover:bg-background/60"
             }`}
         >
           {isAr ? "☀️ اليوم" : "☀️ Aujourd'hui"}
@@ -473,8 +514,8 @@ export default function MeteoPage() {
           type="button"
           onClick={() => setActiveTab("chill")}
           className={`py-2.5 px-1.5 rounded-xl text-[11px] sm:text-xs font-black whitespace-nowrap transition-all cursor-pointer ${activeTab === "chill"
-              ? "bg-emerald-800 text-white shadow-sm"
-              : "text-muted-foreground hover:text-foreground hover:bg-background/60"
+            ? "bg-emerald-800 text-white shadow-sm"
+            : "text-muted-foreground hover:text-foreground hover:bg-background/60"
             }`}
         >
           {isAr ? "❄️ ساعات البرودة" : "❄️ Heures de froid"}
@@ -484,8 +525,8 @@ export default function MeteoPage() {
           type="button"
           onClick={() => setActiveTab("monthly")}
           className={`py-2.5 px-1.5 rounded-xl text-[11px] sm:text-xs font-black whitespace-nowrap transition-all cursor-pointer ${activeTab === "monthly"
-              ? "bg-emerald-800 text-white shadow-sm"
-              : "text-muted-foreground hover:text-foreground hover:bg-background/60"
+            ? "bg-emerald-800 text-white shadow-sm"
+            : "text-muted-foreground hover:text-foreground hover:bg-background/60"
             }`}
         >
           {isAr ? "📅 الشهري" : "📅 Mensuel"}
@@ -603,33 +644,39 @@ export default function MeteoPage() {
 
             {/* Bandeau bien visible d'état de pulvérisation */}
             <div
-              className={`px-4 py-3 flex items-center justify-between gap-2 text-xs font-black ${isSprayConditionOk
+              className={`px-4 py-3 flex items-center justify-between gap-2 text-xs font-black ${sprayEval.status === "favorable"
                   ? "bg-emerald-600 text-white"
-                  : "bg-orange-600 text-white"
+                  : sprayEval.status === "unavailable"
+                    ? "bg-slate-600 text-white"
+                    : "bg-orange-600 text-white"
                 }`}
             >
               <div className="flex items-center gap-2 min-w-0">
-                {isSprayConditionOk ? (
+                {sprayEval.status === "favorable" ? (
                   <CheckCircle2 className="h-4 w-4 shrink-0" />
                 ) : (
                   <AlertTriangle className="h-4 w-4 shrink-0" />
                 )}
                 <span className="truncate">
-                  {isSprayConditionOk
+                  {sprayEval.status === "unavailable"
                     ? isAr
-                      ? "الرش ملائم — رياح هادئة ولا أمطار"
-                      : "Pulvérisation favorable — vent calme, sans pluie"
-                    : currentPrecip > 0
+                      ? "بيانات الطقس غير متوفرة — تعذر تقييم الرش"
+                      : "Données météo indisponibles — pulvérisation non évaluable"
+                    : sprayEval.status === "favorable"
                       ? isAr
-                        ? "الرش غير ملائم — أمطار حالية"
-                        : "Pulvérisation déconseillée — pluie en cours"
-                      : isAr
-                        ? "الرش غير ملائم — رياح قوية (خطر تطاير)"
-                        : "Pulvérisation déconseillée — vent fort"}
+                        ? "الرش ملائم — رياح هادئة ولا أمطار (< 15 كم/سا)"
+                        : "Pulvérisation favorable — vent calme (< 15 km/h), sans pluie"
+                      : sprayEval.reason === "rain"
+                        ? isAr
+                          ? "الرش غير ملائم — أمطار حالية"
+                          : "Pulvérisation déconseillée — pluie en cours"
+                        : isAr
+                          ? "الرش غير ملائم — رياح قوية (≥ 15 كم/سا · تأجيل آلي > 20)"
+                          : "Pulvérisation déconseillée — vent fort (≥ 15 km/h · report > 20)"}
                 </span>
               </div>
               <span dir="ltr" className="shrink-0 rounded-full bg-black/20 px-2.5 py-0.5 text-[11px] font-black">
-                {Math.round(windKmh)} {isAr ? "كم/سا" : "km/h"}
+                {windKmh !== null ? `${Math.round(windKmh)} ${isAr ? "كم/سا" : "km/h"}` : (isAr ? "الرياح غير متوفرة" : "Vent indisponible")}
               </span>
             </div>
           </Card>
@@ -719,7 +766,8 @@ export default function MeteoPage() {
                 const hour = tIso.slice(11, 16);
                 const temp = meteo?.hourly?.temperature_2m?.[idx] ?? 0;
                 const rainProb = meteo?.hourly?.precipitation_probability?.[idx] ?? 0;
-                const wind = Math.round((meteo?.hourly?.wind_speed_10m?.[idx] ?? 0) * 3.6);
+                const rawHourlyWind = meteo?.hourly?.wind_speed_10m?.[idx];
+                const wind = typeof rawHourlyWind === "number" && Number.isFinite(rawHourlyWind) ? Math.round(rawHourlyWind) : null;
                 const isHot = temp >= maxTempThreshold;
                 const isCold = temp <= minTempThreshold;
 
@@ -727,10 +775,10 @@ export default function MeteoPage() {
                   <div
                     key={tIso}
                     className={`snap-start shrink-0 w-[72px] rounded-2xl border p-2 text-center shadow-2xs ${isHot
-                        ? "bg-rose-500/10 border-rose-500/40"
-                        : isCold
-                          ? "bg-sky-500/10 border-sky-500/40"
-                          : "bg-card border-border"
+                      ? "bg-rose-500/10 border-rose-500/40"
+                      : isCold
+                        ? "bg-sky-500/10 border-sky-500/40"
+                        : "bg-card border-border"
                       }`}
                   >
                     <p dir="ltr" className="text-[11px] font-bold text-muted-foreground">
@@ -746,7 +794,7 @@ export default function MeteoPage() {
                       </p>
                       <p dir="ltr" className="flex items-center justify-center gap-0.5">
                         <Wind className="h-2.5 w-2.5 text-teal-500" />
-                        <span>{wind}</span>
+                        <span>{wind !== null ? wind : "—"}</span>
                       </p>
                     </div>
                   </div>
@@ -782,10 +830,10 @@ export default function MeteoPage() {
                   <div
                     key={dayIso}
                     className={`flex items-center justify-between gap-2 px-3.5 py-2.5 text-xs ${isOverThreshold
-                        ? "bg-rose-500/5"
-                        : isUnderThreshold
-                          ? "bg-sky-500/5"
-                          : ""
+                      ? "bg-rose-500/5"
+                      : isUnderThreshold
+                        ? "bg-sky-500/5"
+                        : ""
                       }`}
                   >
                     <div className="w-28 font-bold capitalize text-foreground flex items-center gap-1.5 truncate">
@@ -833,7 +881,7 @@ export default function MeteoPage() {
               onSave={saveAlertSettings}
               currentTemp={currentTemp}
               humidity={meteo?.current?.relative_humidity_2m}
-              windKmh={windKmh}
+              windKmh={windKmh ?? undefined}
               isAr={isAr}
             />
           </div>
@@ -870,8 +918,8 @@ export default function MeteoPage() {
                   type="button"
                   onClick={() => setSelectedMonthIdx(m.monthIdx)}
                   className={`snap-start shrink-0 rounded-full border px-3.5 py-2 text-xs font-black whitespace-nowrap transition-all flex items-center gap-1.5 cursor-pointer ${isSelected
-                      ? "border-emerald-800 bg-emerald-800 text-white shadow-sm"
-                      : "border-border bg-card text-foreground hover:bg-muted/60"
+                    ? "border-emerald-800 bg-emerald-800 text-white shadow-sm"
+                    : "border-border bg-card text-foreground hover:bg-muted/60"
                     }`}
                 >
                   <span>{isAr ? m.shortAr : m.shortFr}</span>

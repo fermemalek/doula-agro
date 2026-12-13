@@ -19,7 +19,7 @@ import { useParcels } from "@/lib/parcel-store";
 import { useRole } from "@/lib/role";
 import { toast } from "sonner";
 import { useTranslation } from "@/lib/i18n";
-import { getAgriculturalSeason, isExecutedOrAcceptedStatus } from "@/lib/phyto/engine";
+import { getAgriculturalSeason, isExecutedOrAcceptedStatus, classifyPhytoLifecycleStatus, type PhytoLifecycleBucket } from "@/lib/phyto/engine";
 import { formatDateFR } from "@/lib/format";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
@@ -94,6 +94,7 @@ export interface PhytoHistoryEntry {
   cropKey: "all" | "olivier" | "pommier" | "nectarine";
   cropLabel: string;
   status: string;
+  lifecycleBucket: PhytoLifecycleBucket;
   isPending: boolean;
 }
 
@@ -159,7 +160,7 @@ export function PhytoHistoryModal({
   const isAr = lang === "ar";
   const queryClient = useQueryClient();
   const { role } = useRole();
-  const canBulkClear = role === "admin" || role === "ingenieur";
+  const canBulkClear = role === "admin";
   const [clearingAll, setClearingAll] = useState(false);
 
   const parcels = useParcels();
@@ -361,6 +362,7 @@ export function PhytoHistoryModal({
         if (seen.has(rawKey)) continue;
         seen.add(rawKey);
 
+        const recoBucket = classifyPhytoLifecycleStatus(r.status);
         list.push({
           id: entryId,
           rawKey,
@@ -379,9 +381,13 @@ export function PhytoHistoryModal({
           volume: p.volume || "1000",
           cropKey,
           cropLabel,
-          status: isPending
-            ? (isAr ? "قيد الانتظار (موصى به)" : "En attente (Recommandé)")
-            : (isAr ? "منفذ / مقبول" : "Exécuté / Accepté"),
+          status:
+            recoBucket === "pending"
+              ? (isAr ? "قيد الانتظار (موصى به)" : "En attente (Recommandé)")
+              : recoBucket === "executed"
+                ? (isAr ? "منفّذ" : "Exécuté")
+                : (isAr ? "مخطط / مقبول (محجوز)" : "Planifié / Accepté (Réservé)"),
+          lifecycleBucket: recoBucket,
           isPending,
         });
       }
@@ -440,6 +446,10 @@ export function PhytoHistoryModal({
 
         seen.add(rawKey);
 
+        const modBucket = classifyPhytoLifecycleStatus(p.status, {
+          hasExecutedAt: Boolean(p.executed_at || p.executedAt),
+          hasScheduledAt: Boolean(p.scheduled_at && !p.executed_at && !p.executedAt),
+        });
         list.push({
           id: entryId,
           rawKey,
@@ -458,8 +468,14 @@ export function PhytoHistoryModal({
           volume: prod.volume || "1000",
           cropKey,
           cropLabel,
-          status: isAr ? "منفذ" : "Exécuté",
-          isPending: false,
+          status:
+            modBucket === "executed"
+              ? (isAr ? "منفّذ" : "Exécuté")
+              : modBucket === "pending"
+                ? (isAr ? "قيد الانتظار" : "En attente")
+                : (isAr ? "مخطط / محجوز" : "Planifié / Réservé"),
+          lifecycleBucket: modBucket,
+          isPending: modBucket === "pending",
         });
       }
     }
@@ -519,7 +535,8 @@ export function PhytoHistoryModal({
         volume: "1000",
         cropKey,
         cropLabel: parcelObj?.name || (cropKey === "nectarine" ? "Nectarine" : cropKey === "pommier" ? "Pommier" : cropKey === "olivier" ? "Olivier" : "Ferme"),
-        status: isAr ? "منفذ" : "Exécuté",
+        status: isAr ? "منفّذ" : "Exécuté",
+        lifecycleBucket: "executed",
         isPending: false,
       });
     }
@@ -813,6 +830,36 @@ export function PhytoHistoryModal({
                 {isAr ? "لتفادي تكرار نفس المادة على نفس المحصول" : "Rotation stricte par espèce"}
               </span>
             </div>
+
+            {/* Compteurs explicites par statut (Ordre 006-D) */}
+            {(() => {
+              const seasonScope = allTreatments.filter(
+                (it) =>
+                  (selectedCrop === "all" || it.cropKey === selectedCrop) &&
+                  (selectedSeason === "all" || it.season === selectedSeason)
+              );
+              const executedCount = seasonScope.filter((it) => it.lifecycleBucket === "executed").length;
+              const acceptedCount = seasonScope.filter((it) => it.lifecycleBucket === "planned_reserved").length;
+              const pendingCount = seasonScope.filter((it) => it.lifecycleBucket === "pending").length;
+              return (
+                <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-bold">
+                  <span className="rounded-full border border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 px-2 py-0.5">
+                    ✅ {isAr ? `منفّذة: ${executedCount}` : `Exécutées : ${executedCount}`}
+                  </span>
+                  <span className="rounded-full border border-sky-500/40 bg-sky-500/10 text-sky-700 dark:text-sky-300 px-2 py-0.5">
+                    📋 {isAr ? `مقبولة / محجوزة: ${acceptedCount}` : `Acceptées / Réservées : ${acceptedCount}`}
+                  </span>
+                  <span className="rounded-full border border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300 px-2 py-0.5">
+                    ⏳ {isAr ? `قيد الانتظار: ${pendingCount}` : `En attente : ${pendingCount}`}
+                  </span>
+                  <span className="text-[10px] font-normal text-muted-foreground">
+                    {isAr
+                      ? "(حجب الحصة يعتمد على المنفّذة + المحجوزة)"
+                      : "(Le blocage de quota additionne Exécutées + Réservées)"}
+                  </span>
+                </div>
+              );
+            })()}
 
             {activeUsageCounts.length === 0 ? (
               <p className="text-xs text-muted-foreground italic">

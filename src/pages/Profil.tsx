@@ -26,7 +26,7 @@ import { Button } from "@/components/ui/button";
 import { CriticalNotificationsCard } from "@/components/notifications/CriticalNotificationsCard";
 
 function ProfilPage() {
-  const { session, signOut, switchRole } = useRole();
+  const { session, signOut, switchRole, canSwitchRole } = useRole();
   const { lang } = useTranslation();
   const isAr = lang === "ar";
   useAvatarVersion();
@@ -142,7 +142,8 @@ function ProfilPage() {
         </span>
       </section>
 
-      {/* SÉLECTEUR DE RÔLE DIRECT & VISIBLE */}
+      {/* SÉLECTEUR DE RÔLE : STRICTEMENT RÉSERVÉ AUX VRAIS COMPTES ADMINISTRATEUR */}
+      {canSwitchRole && (
       <section className="mb-4 rounded-2xl border bg-card p-4 space-y-3 shadow-2xs">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
@@ -244,8 +245,10 @@ function ProfilPage() {
           </button>
         </div>
       </section>
+      )}
 
       <ul className="space-y-2">
+        {role === "admin" && (
         <li>
           <Link
             to="/utilisateurs"
@@ -271,6 +274,7 @@ function ProfilPage() {
             </span>
           </Link>
         </li>
+        )}
         <li>
           <Link
             to="/configuration"
@@ -282,6 +286,7 @@ function ProfilPage() {
             </span>
           </Link>
         </li>
+        {role === "admin" && (
         <li>
           <Link
             to="/donnees-en-attente"
@@ -293,7 +298,8 @@ function ProfilPage() {
             </span>
           </Link>
         </li>
-        {role !== "executant" && (
+        )}
+        {role === "admin" && (
           <li>
             <button
               onClick={async () => {

@@ -1,4 +1,6 @@
 import { useEffect, useState } from "react";
+import { Navigate } from "react-router-dom";
+import { useDisplayRole } from "@/lib/display-role";
 import { offlineDB, type OutboxEntry, type PhotoOutboxEntry, type ConflictLogEntry } from "@/lib/offline/db";
 import { scheduleSync, runSync } from "@/lib/offline/sync-engine";
 import { Button } from "@/components/ui/button";
@@ -7,6 +9,14 @@ import { useNavigate } from "@/lib/router-compat";
 import { toast } from "sonner";
 
 export default function DonneesEnAttente() {
+  const role = useDisplayRole();
+  if (role !== "admin") {
+    return <Navigate to="/" replace />;
+  }
+  return <DonneesEnAttenteContent />;
+}
+
+function DonneesEnAttenteContent() {
   const navigate = useNavigate();
   const [entries, setEntries] = useState<OutboxEntry[]>([]);
   const [photos, setPhotos] = useState<PhotoOutboxEntry[]>([]);

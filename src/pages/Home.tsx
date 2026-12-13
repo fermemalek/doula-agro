@@ -28,11 +28,12 @@ function HomePage() {
     fullName: session?.user?.user_metadata?.full_name as string | undefined,
   });
 
-  // Arabe par défaut pour l'Ingénieur, Français par défaut pour Exécutant (Admin libre de basculer FR/AR)
+  // Langue par défaut uniquement si aucune langue n'est encore enregistrée (persistance du choix utilisateur)
   useEffect(() => {
+    if (cfg.lang) return;
     if (role === "ingenieur") saveConfig({ lang: "ar" });
     else if (role === "executant") saveConfig({ lang: "fr" });
-  }, [role]);
+  }, [role, cfg.lang]);
 
   if (role === "executant") return <TodayView />;
   if (role === "ingenieur") return <IngenieurHome />;
