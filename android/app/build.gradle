@@ -18,8 +18,10 @@ android {
     }
     buildTypes {
         debug {
-            applicationIdSuffix ".test"
-            versionNameSuffix "-ordre006-test"
+            if (project.hasProperty('isolatedTestBuild')) {
+                applicationIdSuffix ".test"
+                versionNameSuffix "-ordre006-test"
+            }
         }
         release {
             minifyEnabled false
