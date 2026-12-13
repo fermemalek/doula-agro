@@ -20,6 +20,7 @@ import {
   Filter,
   Lock,
   PackageCheck,
+  Pencil,
 } from "lucide-react";
 import { useRecommendations, useRecommendationActions, type Recommendation } from "@/lib/cloud/recommendations";
 import { useRole } from "@/lib/role";
@@ -1596,6 +1597,23 @@ function RecommandationsPageContent() {
                             <span>{isAr ? "تخطيط" : "Planifier"}</span>
                           </button>
                         </>
+                      )}
+
+                      {(isPending || displayRole === "admin") && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setEditingReco(r);
+                            setIsDuplicate(false);
+                            setFormOpen(true);
+                          }}
+                          className="inline-flex items-center gap-1 rounded-lg bg-primary/10 hover:bg-primary/20 text-primary border border-primary/30 px-2.5 py-1.5 text-[11px] font-bold shadow-xs active:scale-95 transition cursor-pointer"
+                          title={isAr ? "تعديل هذه التوصية" : "Modifier cette recommandation"}
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                          <span>{isAr ? "تعديل" : "Modifier"}</span>
+                        </button>
                       )}
 
                       <button
