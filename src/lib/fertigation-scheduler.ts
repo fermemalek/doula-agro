@@ -329,7 +329,7 @@ function solveWeeklyGrid(
   prescriptions: SectorWeeklyPrescription[],
   allowFriday: boolean,
   maxSlotsNormalDay: number,
-  allowOneFiveSlotDay: boolean,
+  allowFiveSlotsPerDay: boolean,
   preferredFiveSlotDay: WeekDayIndex
 ): GridMatrix | null {
   const sectorMap = new Map<HydraulicSectorId, SectorWeeklyPrescription>();
@@ -430,28 +430,26 @@ function solveWeeklyGrid(
       return false;
     }
 
-    // Plafond journalier
+    // Plafond journalier : 4 créneaux en mode normal, jusqu'à 5 créneaux/jour quand le planning l'exige
     const currentDayLoad = dayCounts[day];
     if (currentDayLoad >= maxSlotsNormalDay) {
-      if (!allowOneFiveSlotDay || currentDayLoad >= 5) return false;
-      // Autoriser au plus 1 journée à 5 créneaux
-      let alreadyHasFive = false;
-      for (let d = 0; d < 7; d++) {
-        if (d !== day && dayCounts[d] > maxSlotsNormalDay) {
-          alreadyHasFive = true;
-          break;
-        }
-      }
-      if (alreadyHasFive) return false;
+      if (!allowFiveSlotsPerDay || currentDayLoad >= 5) return false;
     }
 
-    // Limiter les Bac B par jour (max 2 sur journée <= 4 créneaux, max 3 sur journée à 5 créneaux) pour éliminer B -> B -> B
+    // Limiter les Bac B par jour pour éliminer B -> B -> B :
+    // max 2 Bac B sur une journée <= 4 créneaux ; sur une journée pouvant aller à 5 créneaux,
+    // un 3e Bac B n'est autorisé que si les 3 Bac B occupent les secteurs pairs (P5, P7-P8, P3-P4)
     if (tank === "B") {
-      const isFiveSlotCandidate = allowOneFiveSlotDay && day === preferredFiveSlotDay;
-      const maxBForDay = isFiveSlotCandidate ? 3 : 2;
-      if (dayBCounts[day] >= maxBForDay) return false;
-      // Sur la journée à 5 créneaux, les 3 Bac B doivent occuper les secteurs pairs (P5, P7-P8, P3-P4) pour garantir B -> X -> B -> X -> B
-      if (isFiveSlotCandidate && (sectorId === "P6" || sectorId === "P1-P2")) return false;
+      if (allowFiveSlotsPerDay) {
+        if (dayBCounts[day] >= 3) return false;
+        if (dayBCounts[day] === 2) {
+          // Pour ajouter un 3e B sans jamais créer B -> B, les 3 B doivent être sur P5, P7-P8 et P3-P4
+          if (sectorId === "P6" || sectorId === "P1-P2") return false;
+          if (grid["P6"][day] === "B" || grid["P1-P2"][day] === "B") return false;
+        }
+      } else {
+        if (dayBCounts[day] >= 2) return false;
+      }
     }
 
     return true;
@@ -532,13 +530,13 @@ export function optimizeWeeklyFertigationSchedule(
     }
   }
 
-  // Palier 3 : autoriser Vendredi ET 5 créneaux sur 1 journée (Samedi privilégié)
+  // Palier 3 : autoriser Vendredi ET jusqu'à 5 créneaux par jour quand le planning l'exige (fin <= 17 h 00)
   if (!solvedGrid) {
     tierUsed = 3;
     solvedGrid = solveWeeklyGrid(prescriptions, true, 4, true, preferredFiveSlotDay);
     if (solvedGrid) {
       relaxationNotes.push(
-        "Programme très chargé : fertigation autorisée le Vendredi et 5 créneaux autorisés sur une journée (fin <= 13 h 00, bien avant 17 h 00) pour respecter les fréquences sans modifier les doses."
+        "Programme très chargé : fertigation autorisée le Vendredi et jusqu'à 5 créneaux/jour selon les besoins du planning (fin <= 17 h 00) pour respecter intégralement les fréquences sans modifier les doses."
       );
     }
   }

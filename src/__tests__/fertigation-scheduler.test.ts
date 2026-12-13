@@ -101,6 +101,34 @@ describe("Moteur d'optimisation hydraulique & fertigation — Ferme Doula Agro",
     }
   });
 
+  it("Simulation 35 passages (3B·2C·2A sur les 5 secteurs, 2h30 d'irrigation) : autorise 5 créneaux/jour et Vendredi sans modifier les fréquences", () => {
+    // 2h30 total = 1h12 nuit + 1h18 jour (28 min eau claire + 45 min injection + 5 min rinçage)
+    const heavyPrescriptions: SectorWeeklyPrescription[] = HYDRAULIC_SECTORS.map((s) => ({
+      sectorId: s.id,
+      counts: { B: 3, C: 2, A: 2 },
+      clearWaterMin: 28,
+      injectionMin: 45,
+      rinseMin: 5,
+    }));
+
+    const plan = optimizeWeeklyFertigationSchedule(heavyPrescriptions);
+    expect(plan.feasible).toBe(true);
+    expect(plan.tierUsed).toBe(3);
+    expect(plan.summary.totalPassages).toBe(35);
+    expect(plan.summary.maxSlotsInAnyDay).toBe(5);
+    expect(plan.summary.fridayPassages).toBe(5);
+
+    for (const s of HYDRAULIC_SECTORS) {
+      expect(plan.summary.perSectorCounts[s.id]).toEqual({ A: 2, B: 3, C: 2, D: 0 });
+    }
+    for (const day of plan.days) {
+      expect(day.slots).toHaveLength(5);
+      expect(day.startTime).toBe("04:00");
+      expect(day.endTime).toBe("10:30");
+      expect(day.bacOrder).not.toContain("B → B → B");
+    }
+  });
+
   it("refuse proprement une prescription impossible (4x Bac B sur 7 jours) sans jamais réduire la fréquence", () => {
     const impossible: SectorWeeklyPrescription[] = [
       { sectorId: "P5", counts: { B: 4, A: 1 } },
