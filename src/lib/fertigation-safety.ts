@@ -146,3 +146,12 @@ export function computeBacTheoreticalWaterSummary(
     details,
   };
 }
+
+export {
+  FARM_TIME_WINDOWS,
+  HYDRAULIC_SECTORS,
+  PHYSICAL_TANKS,
+  validateSlotAgainstFarmWindows,
+  generateNightClearWaterSchedule,
+  optimizeWeeklyFertigationSchedule,
+} from "./fertigation-scheduler";
