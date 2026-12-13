@@ -142,6 +142,62 @@ const CROPS_CONFIG: CropSpeciesConfig[] = [
     badgeBg: "bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/30",
     borderColor: "border-amber-500/40",
   },
+  {
+    id: "p9",
+    name: "Parcelle P9",
+    labelAr: "القطعة P9",
+    icon: "🌱",
+    groups: ["p9"],
+    parcelIds: ["p9"],
+    fallbackSurface: 1.0,
+    variety: "P9",
+    rootstock: "—",
+    colorVar: "text-emerald-700 dark:text-emerald-300",
+    badgeBg: "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30",
+    borderColor: "border-emerald-500/40",
+  },
+  {
+    id: "p10",
+    name: "Parcelle P10",
+    labelAr: "القطعة P10",
+    icon: "🌱",
+    groups: ["p10"],
+    parcelIds: ["p10"],
+    fallbackSurface: 1.0,
+    variety: "P10",
+    rootstock: "—",
+    colorVar: "text-emerald-700 dark:text-emerald-300",
+    badgeBg: "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30",
+    borderColor: "border-emerald-500/40",
+  },
+  {
+    id: "p11",
+    name: "Parcelle P11",
+    labelAr: "القطعة P11",
+    icon: "🌱",
+    groups: ["p11"],
+    parcelIds: ["p11"],
+    fallbackSurface: 1.0,
+    variety: "P11",
+    rootstock: "—",
+    colorVar: "text-emerald-700 dark:text-emerald-300",
+    badgeBg: "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30",
+    borderColor: "border-emerald-500/40",
+  },
+  {
+    id: "p12",
+    name: "Parcelle P12",
+    labelAr: "القطعة P12",
+    icon: "🌱",
+    groups: ["p12"],
+    parcelIds: ["p12"],
+    fallbackSurface: 1.0,
+    variety: "P12",
+    rootstock: "—",
+    colorVar: "text-emerald-700 dark:text-emerald-300",
+    badgeBg: "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30",
+    borderColor: "border-emerald-500/40",
+  },
 ];
 
 export type PrescriptionFilterType = "all" | "fert_irrigation" | "fert_foliaire" | "phytosanitaire";
@@ -2183,10 +2239,14 @@ export function AgronomicPlanningCalendar({
                     const getParcelLabel = (spId: string, isSpray: boolean): string => {
                       if (spId === "nablara") return "P5";
                       if (spId === "redix25") return "P6";
-                      if (spId === "pommiers") return isSpray ? "P7 puis P8" : "P7 + P8";
-                      if (spId === "oliviers_s1") return isSpray ? "P1 puis P2" : "P1 + P2";
-                      if (spId === "oliviers_s2") return isSpray ? "P3 puis P4" : "P3 + P4";
-                      return "P1 à P8";
+                      if (spId === "pommiers") return isSpray ? "P7, P8 (individuel)" : "P7 + P8";
+                      if (spId === "oliviers_s1") return isSpray ? "P1, P2 (individuel)" : "P1 + P2";
+                      if (spId === "oliviers_s2") return isSpray ? "P3, P4 (individuel)" : "P3 + P4";
+                      if (spId === "p9") return "P9";
+                      if (spId === "p10") return "P10";
+                      if (spId === "p11") return "P11";
+                      if (spId === "p12") return "P12";
+                      return "P1 à P12";
                     };
 
                     const formatCycleRangeFr = (startIso: string, endIso: string): string => {
