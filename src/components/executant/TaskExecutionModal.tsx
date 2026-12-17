@@ -46,6 +46,7 @@ export function TaskExecutionModal({ target, onOpenChange }: Props) {
   const [uploading, setUploading] = useState(false);
   const [progress, setProgress] = useState({ done: 0, total: 0 });
   const fileRef = useRef<HTMLInputElement>(null);
+  const submittingRef = useRef(false);
   const create = useCreateExecution();
   const { update: updateLocalModuleRecord } = useModuleActions();
   const localIrr = useAllModuleRecords("irrigation");
@@ -79,7 +80,14 @@ export function TaskExecutionModal({ target, onOpenChange }: Props) {
   const open = target !== null;
 
   const submit = async () => {
-    if (!target) return;
+    if (!target || submittingRef.current) return;
+    const normalizedQuantity = quantity.replace(",", ".");
+    if ((quantity && (!/^\d+(\.\d+)?$/.test(normalizedQuantity) || !Number.isFinite(Number(normalizedQuantity)))) ||
+        (duration && (!/^\d+$/.test(duration) || !Number.isSafeInteger(Number(duration))))) {
+      toast.error("Durée ou quantité invalide");
+      return;
+    }
+    submittingRef.current = true;
     try {
       setUploading(true);
       // 1) Upload photos (avec progression)
@@ -96,8 +104,8 @@ export function TaskExecutionModal({ target, onOpenChange }: Props) {
       await create.mutateAsync({
         task_id: target.type === "task" ? target.id : null,
         module_record_id: target.type === "program" ? target.id : null,
-        duration_min: duration ? Math.round(parseFloat(duration)) : null,
-        actual_quantity: quantity ? parseFloat(quantity.replace(",", ".")) : null,
+        duration_min: duration ? Number(duration) : null,
+        actual_quantity: quantity ? Number(normalizedQuantity) : null,
         actual_unit: quantity ? unit : null,
         comment: comment.trim() || null,
         photo_urls,
@@ -124,6 +132,7 @@ export function TaskExecutionModal({ target, onOpenChange }: Props) {
       const msg = e instanceof Error ? e.message : "Erreur lors de la validation";
       toast.error(msg);
     } finally {
+      submittingRef.current = false;
       setUploading(false);
     }
   };
@@ -161,7 +170,7 @@ export function TaskExecutionModal({ target, onOpenChange }: Props) {
                 pattern="[0-9]*"
                 placeholder="ex. 45"
                 value={duration}
-                onChange={(e) => setDuration(e.target.value.replace(/[^0-9]/g, ""))}
+                onChange={(e) => setDuration(e.target.value)}
               />
             </div>
             <div>
@@ -172,7 +181,7 @@ export function TaskExecutionModal({ target, onOpenChange }: Props) {
                 pattern="[0-9.,]*"
                 placeholder="ex. 120"
                 value={quantity}
-                onChange={(e) => setQuantity(e.target.value.replace(/[^0-9.,]/g, ""))}
+                onChange={(e) => setQuantity(e.target.value)}
               />
             </div>
           </div>
