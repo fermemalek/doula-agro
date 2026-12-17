@@ -15,7 +15,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { captureWeatherSnapshot } from "@/lib/weather-snapshot";
-import { uploadExecutionPhotos, useCreateExecution } from "@/lib/cloud/executions";
+import { useCreateExecution } from "@/lib/cloud/executions";
 import { useModuleActions, useAllModuleRecords } from "@/lib/modules-store";
 
 export type ExecutionTarget =
@@ -90,13 +90,7 @@ export function TaskExecutionModal({ target, onOpenChange }: Props) {
     submittingRef.current = true;
     try {
       setUploading(true);
-      // 1) Upload photos (avec progression)
-      let photo_urls: string[] = [];
-      if (files.length > 0) {
-        photo_urls = await uploadExecutionPhotos(files, (done, total) =>
-          setProgress({ done, total }),
-        );
-      }
+      // Photos are queued with the execution by useCreateExecution.
       // 2) Capture météo en arrière-plan
       const weather = await captureWeatherSnapshot();
 
@@ -108,7 +102,7 @@ export function TaskExecutionModal({ target, onOpenChange }: Props) {
         actual_quantity: quantity ? Number(normalizedQuantity) : null,
         actual_unit: quantity ? unit : null,
         comment: comment.trim() || null,
-        photo_urls,
+        photo_files: files,
         weather_snapshot: weather as unknown as Record<string, unknown>,
       });
 
