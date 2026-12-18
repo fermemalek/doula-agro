@@ -247,13 +247,22 @@ async function runOnce(): Promise<void> {
       .count();
     if (linked > 0) continue;
 
-    await offlineDB.outbox.update(e.client_id, { status: "processing" });
+    // Claim atomically: another tab may have processed this snapshot.
+    const claimed = await offlineDB.transaction("rw", offlineDB.outbox, offlineDB.photos_outbox, async () => {
+      const current = await offlineDB.outbox.get(e.client_id);
+      if (!current || !["pending", "error"].includes(current.status) ||
+          current.next_retry_at > Date.now()) return null;
+      if (await offlineDB.photos_outbox.where("linked_outbox_id").equals(e.client_id).count()) return null;
+      await offlineDB.outbox.update(e.client_id, { status: "processing", updated_at: Date.now() });
+      return current;
+    });
+    if (!claimed) continue;
     try {
-      await processEntry(e);
+      await processEntry(claimed);
     } catch (err: any) {
       // A uniqueness violation alone does not prove this operation was applied.
       // Preserve the entry until the handler confirms an idempotent success.
-      const attempts = e.attempts + 1;
+      const attempts = claimed.attempts + 1;
       const tooOld = now - e.created_at > MAX_PENDING_AGE_MS;
       await offlineDB.outbox.update(e.client_id, {
         status: tooOld ? "error" : "pending",
