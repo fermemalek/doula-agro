@@ -5,7 +5,7 @@ describe("MET-02: capture météo, données fictives uniquement", () => {
   it("conserve zéro et convertit le vent sans requête réelle", async () => {
     const fetchMock = vi.fn().mockResolvedValue({
       ok: true,
-      json: async () => ({ main: { temp: 0, humidity: 0 }, wind: { speed: 0 } }),
+      json: async () => ({ dt: Math.floor(Date.now() / 1000), main: { temp: 0, humidity: 0 }, wind: { speed: 0 } }),
     });
     vi.stubGlobal("fetch", fetchMock);
     try {
@@ -31,7 +31,7 @@ describe("MET-02: capture météo, données fictives uniquement", () => {
 
   it("convertit 5 m/s en 18 km/h", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue({
-      ok: true, json: async () => ({ wind: { speed: 5 } }),
+      ok: true, json: async () => ({ dt: Math.floor(Date.now() / 1000), wind: { speed: 5 } }),
     }));
     try {
       const snapshot = await captureWeatherSnapshot();
