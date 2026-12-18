@@ -266,8 +266,14 @@ async function runOnce(): Promise<void> {
   }
 
   if (getNetworkStatus() === "online") {
-    const remainingErrors = await offlineDB.outbox.where("status").equals("error").count();
-    if (remainingErrors === 0) {
+    // A successful drain requires both queues to be free of unresolved work.
+    const [remainingOps, remainingPhotos] = await offlineDB.transaction(
+      "r", offlineDB.outbox, offlineDB.photos_outbox, async () => Promise.all([
+        offlineDB.outbox.where("status").anyOf(["pending", "processing", "error"]).count(),
+        offlineDB.photos_outbox.where("status").anyOf(["pending", "processing", "error"]).count(),
+      ]),
+    );
+    if (remainingOps === 0 && remainingPhotos === 0 && getNetworkStatus() === "online") {
       markSyncSuccess();
     }
   }
