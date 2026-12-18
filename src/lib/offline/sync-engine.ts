@@ -97,7 +97,8 @@ export async function enqueueOp(params: {
     created_at: now,
     updated_at: now,
   };
-  await offlineDB.outbox.put(entry);
+  // Never overwrite an unresolved operation with the same client identifier.
+  await offlineDB.outbox.add(entry);
   notify();
   scheduleSync(50);
   return client_id;
