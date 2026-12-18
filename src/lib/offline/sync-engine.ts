@@ -250,19 +250,8 @@ async function runOnce(): Promise<void> {
     try {
       await processEntry(e);
     } catch (err: any) {
-      const errStr = String(err?.message || err?.details || err?.code || err || "");
-      const isDuplicate =
-        err?.code === "23505" ||
-        errStr.includes("23505") ||
-        errStr.toLowerCase().includes("duplicate key") ||
-        errStr.toLowerCase().includes("unique constraint");
-
-      if (isDuplicate) {
-        // Enregistrement déjà synchronisé sur Supabase lors d'une tentative précédente
-        await offlineDB.outbox.delete(e.client_id);
-        continue;
-      }
-
+      // A uniqueness violation alone does not prove this operation was applied.
+      // Preserve the entry until the handler confirms an idempotent success.
       const attempts = e.attempts + 1;
       const tooOld = now - e.created_at > MAX_PENDING_AGE_MS;
       await offlineDB.outbox.update(e.client_id, {
