@@ -217,12 +217,19 @@ async function runOnce(): Promise<void> {
     .toArray();
 
   for (const p of photos) {
-    await offlineDB.photos_outbox.update(p.client_id, { status: "processing" });
+    const claimedPhoto = await offlineDB.transaction("rw", offlineDB.photos_outbox, async () => {
+      const current = await offlineDB.photos_outbox.get(p.client_id);
+      if (!current || !["pending", "error"].includes(current.status) ||
+          current.next_retry_at > Date.now()) return null;
+      await offlineDB.photos_outbox.update(current.client_id, { status: "processing" });
+      return current;
+    });
+    if (!claimedPhoto) continue;
     try {
-      await processPhoto(p);
+      await processPhoto(claimedPhoto);
     } catch (err) {
-      const attempts = p.attempts + 1;
-      const tooOld = now - p.created_at > MAX_PENDING_AGE_MS;
+      const attempts = claimedPhoto.attempts + 1;
+      const tooOld = now - claimedPhoto.created_at > MAX_PENDING_AGE_MS;
       await offlineDB.photos_outbox.update(p.client_id, {
         status: tooOld ? "error" : "pending",
         attempts,
