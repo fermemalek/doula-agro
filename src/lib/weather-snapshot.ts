@@ -36,6 +36,10 @@ export async function captureWeatherSnapshot(): Promise<WeatherSnapshot> {
     clearTimeout(t);
     if (!res.ok) return fallback;
     const j = await res.json();
+    if (typeof j?.dt !== "number" || !Number.isFinite(j.dt) ||
+        j.dt <= 0 || j.dt * 1000 > Date.now()) {
+      return fallback;
+    }
     const wind = j.wind?.speed ?? null;
     return {
       temp_c: typeof j.main?.temp === "number" ? Math.round(j.main.temp * 10) / 10 : null,
