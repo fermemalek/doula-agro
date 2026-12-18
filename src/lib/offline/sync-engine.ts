@@ -141,25 +141,27 @@ async function processPhoto(p: PhotoOutboxEntry): Promise<void> {
     .upload(p.path, file, { upsert: false, contentType: p.content_type });
   if (error && !/already exists|duplicate/i.test(error.message)) throw error;
 
-  // If linked to an outbox entry, append the path to its payload field.
-  if (p.linked_outbox_id && p.linked_field) {
-    const linked = await offlineDB.outbox.get(p.linked_outbox_id);
-    if (linked) {
-      const payload = (linked.payload ?? {}) as Record<string, unknown>;
-      const arr = Array.isArray(payload[p.linked_field])
-        ? [...(payload[p.linked_field] as string[])]
-        : [];
-      if (!arr.includes(p.path)) arr.push(p.path);
-      payload[p.linked_field] = arr;
-      await offlineDB.outbox.update(p.linked_outbox_id, {
-        payload,
-        updated_at: Date.now(),
-      });
+  // Serialize linked payload updates and photo cleanup across tabs.
+  await offlineDB.transaction("rw", offlineDB.outbox, offlineDB.photos_outbox, async () => {
+    // If linked to an outbox entry, append the path to its payload field.
+    if (p.linked_outbox_id && p.linked_field) {
+      const linked = await offlineDB.outbox.get(p.linked_outbox_id);
+      if (linked) {
+        const payload = (linked.payload ?? {}) as Record<string, unknown>;
+        const arr = Array.isArray(payload[p.linked_field])
+          ? [...(payload[p.linked_field] as string[])]
+          : [];
+        if (!arr.includes(p.path)) arr.push(p.path);
+        payload[p.linked_field] = arr;
+        await offlineDB.outbox.update(p.linked_outbox_id, {
+          payload,
+          updated_at: Date.now(),
+        });
+      }
     }
-  }
 
-  // Cleanup: delete blob from local storage immediately after successful upload.
-  await offlineDB.photos_outbox.delete(p.client_id);
+    await offlineDB.photos_outbox.delete(p.client_id);
+  });
 }
 
 async function processEntry(e: OutboxEntry): Promise<void> {
