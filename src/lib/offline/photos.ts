@@ -38,23 +38,18 @@ export async function queuePhotosForUpload(params: {
     const path = `${params.userId}/${params.folder}/${crypto.randomUUID()}.${ext}`;
     paths.push(path);
     
-    // Process compression and queueing asynchronously in background
-    (async () => {
-      try {
-        const file = await compressPhoto(raw);
-        await enqueuePhoto({
-          blob: file,
-          filename: file.name,
-          content_type: file.type || "image/jpeg",
-          bucket,
-          path,
-          linked_outbox_id: params.linked_outbox_id ?? null,
-          linked_field: params.linked_field ?? null,
-        });
-      } catch (err) {
-        console.error("Failed to queue photo in background:", err);
-      }
-    })();
+    // Persist the blob before returning its planned path to the caller.
+    // A failed local write must reject rather than publish a missing photo.
+    const file = await compressPhoto(raw);
+    await enqueuePhoto({
+      blob: file,
+      filename: file.name,
+      content_type: file.type || "image/jpeg",
+      bucket,
+      path,
+      linked_outbox_id: params.linked_outbox_id ?? null,
+      linked_field: params.linked_field ?? null,
+    });
   }
   
   return paths;
