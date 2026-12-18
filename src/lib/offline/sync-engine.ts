@@ -146,6 +146,9 @@ async function processPhoto(p: PhotoOutboxEntry): Promise<void> {
     // If linked to an outbox entry, append the path to its payload field.
     if (p.linked_outbox_id && p.linked_field) {
       const linked = await offlineDB.outbox.get(p.linked_outbox_id);
+      if (!linked) {
+        throw new Error("Intervention associée introuvable : photo conservée");
+      }
       if (linked) {
         const payload = (linked.payload ?? {}) as Record<string, unknown>;
         const arr = Array.isArray(payload[p.linked_field])
