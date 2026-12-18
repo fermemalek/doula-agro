@@ -11,7 +11,11 @@ export default defineConfig({
   },
   test: {
     environment: "node",
-    include: ["src/__tests__/**/*.test.{ts,tsx}"],
+    include: [
+      "src/__tests__/**/*.test.{ts,tsx}",
+      "src/lib/weather-snapshot.regression.test.ts",
+      "src/lib/weather-observation-time.regression.test.ts",
+    ],
     globals: true,
   },
 });
