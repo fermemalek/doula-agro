@@ -823,7 +823,7 @@ export async function validateRecommendationAndPurchases({
       const missingQty = Math.max(0.01, parseFloat(item.missing.toFixed(2)));
       const unitPrice = item.price || 0;
       const totalCost = parseFloat((missingQty * unitPrice).toFixed(2));
-      const purchaseId = `p-reco-${reco.id}-${item.name.replace(/[^a-zA-Z0-9]/g, "_")}`;
+      const purchaseId = `p-reco-${reco.id}-${encodeURIComponent(JSON.stringify([item.name, item.unit]))}`;
 
       addPurchase({
         id: purchaseId,
