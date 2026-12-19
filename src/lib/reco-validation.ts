@@ -948,11 +948,11 @@ export async function validateRecommendationAndPurchases({
             !isHighFreq &&
             getUsedBacsFromProgram(yesterdayRec).usesBacB === usesBacB;
 
-          if (!sameDayExists && !tooCloseExists && !sameBacAsYesterday) break;
+          if (!sameDayExists && !tooCloseExists && !sameBacAsYesterday) return candidate;
           candidate = addDaysDate(candidate, isHighFreq || isA3 ? 1 : 3);
           safety++;
         }
-        return candidate;
+        throw new Error("Aucun créneau de fertigation compatible disponible.");
       };
 
       // Structure des affectations : [groupe de parcelles, date, startMinuteOffsetFromSunrise, labelCréneau]
