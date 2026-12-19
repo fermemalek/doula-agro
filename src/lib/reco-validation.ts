@@ -820,7 +820,7 @@ export async function validateRecommendationAndPurchases({
 
   if (stockReport.hasMissingStock && stockReport.missingItems.length > 0) {
     for (const item of stockReport.missingItems) {
-      const missingQty = Math.max(0.01, parseFloat(item.missing.toFixed(2)));
+      const missingQty = item.missing;
       const unitPrice = item.price || 0;
       const totalCost = parseFloat((missingQty * unitPrice).toFixed(2));
       const purchaseId = `p-reco-${reco.id}-${encodeURIComponent(JSON.stringify([item.name, item.unit]))}`;
