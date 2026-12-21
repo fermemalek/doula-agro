@@ -15,7 +15,7 @@ async function exportDatabase(name: string): Promise<{ name: string; stores: Rec
     request.onsuccess = () => {
       const db = request.result;
       const stores: Record<string, unknown[]> = {};
-      const names = Array.from(db.objectStoreNames);
+      const names = Array.from(db.objectStoreNames).filter(storeName => !PRIVATE_KEY.test(storeName));
       if (!names.length) { db.close(); resolve({ name, stores }); return; }
       const transaction = db.transaction(names, "readonly");
       transaction.onerror = () => { db.close(); reject(transaction.error); };
