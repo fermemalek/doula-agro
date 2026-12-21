@@ -20,6 +20,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { CriticalNotificationsCard } from "@/components/notifications/CriticalNotificationsCard";
+import { downloadLocalBackup } from "@/lib/local-backup";
 
 const PRESET_COLORS = [
   { name: "Vert nature", value: "#dcfce7" },
@@ -40,6 +41,18 @@ function ConfigPage() {
   const [bgColor, setBgColor] = useState(cfg.bgColor);
   const [bgImage, setBgImage] = useState(cfg.bgImage);
   const [resetOpen, setResetOpen] = useState(false);
+  const [backupBusy, setBackupBusy] = useState(false);
+  const onBackup = async () => {
+    setBackupBusy(true);
+    try {
+      const result = await downloadLocalBackup();
+      toast.success(`Export local lancé : ${result.databases} base(s) et ${result.keys} clé(s). Vérifiez le fichier téléchargé.`);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Échec de la sauvegarde locale");
+    } finally {
+      setBackupBusy(false);
+    }
+  };
   const [confirmText, setConfirmText] = useState("");
   const [resetting, setResetting] = useState(false);
 
@@ -245,6 +258,16 @@ function ConfigPage() {
         <Button className="w-full" size="lg" onClick={onValidate}>
           Valider et continuer
         </Button>
+
+        {isAdmin && (
+          <Card className="p-5 space-y-3">
+            <h2 className="font-semibold">Sauvegarde des données locales</h2>
+            <p className="text-xs text-muted-foreground">Télécharge une copie en lecture seule des données locales de cet appareil. Les données Supabase distantes et leurs photographies ne sont PAS incluses. Ne partagez pas le fichier publiquement.</p>
+            <Button type="button" variant="outline" className="w-full" disabled={backupBusy} onClick={onBackup}>
+              {backupBusy ? "Préparation de la sauvegarde…" : "Télécharger la sauvegarde locale (JSON)"}
+            </Button>
+          </Card>
+        )}
 
         {isAdmin && (
           <Card className="p-5 space-y-3 border-destructive/40">
