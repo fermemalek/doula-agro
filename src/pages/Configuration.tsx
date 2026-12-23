@@ -41,6 +41,8 @@ function ConfigPage() {
   const [bgColor, setBgColor] = useState(cfg.bgColor);
   const [bgImage, setBgImage] = useState(cfg.bgImage);
   const [resetOpen, setResetOpen] = useState(false);
+  const [confirmText, setConfirmText] = useState("");
+  const [resetting, setResetting] = useState(false);
   const doReset = async () => {
     setResetting(true);
     try {
