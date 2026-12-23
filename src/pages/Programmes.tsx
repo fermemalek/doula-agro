@@ -131,6 +131,10 @@ function EditPurchaseInlineForm({
   supplierOptions?: string[];
 }) {
   const [supplierName, setSupplierName] = useState(purchase.supplierName);
+  const [isNewSupplier, setIsNewSupplier] = useState(false);
+  const allSupplierOptions = Array.from(
+    new Set([purchase.supplierName, ...supplierOptions].filter((s) => Boolean(s && s.trim())))
+  );
   const [purchaseDate, setPurchaseDate] = useState(purchase.purchaseDate);
   const [productName, setProductName] = useState(purchase.productName);
   const [quantity, setQuantity] = useState<number | string>(purchase.quantity);
@@ -200,20 +204,52 @@ function EditPurchaseInlineForm({
 
       <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 text-xs">
         <div>
-          <Label className="text-[10px] font-bold text-muted-foreground">Fournisseur</Label>
-          <Input
-            value={supplierName}
-            onChange={(e) => setSupplierName(e.target.value)}
-            placeholder="ex: AGRIMAX..."
-            list="edit-suppliers-list"
-            className="mt-1 h-8 rounded-lg bg-background text-xs font-semibold"
-            required
-          />
-          <datalist id="edit-suppliers-list">
-            {supplierOptions.map((name) => (
-              <option key={name} value={name} />
-            ))}
-          </datalist>
+          <Label className="text-[10px] font-bold text-primary">Fournisseur</Label>
+          {!isNewSupplier ? (
+            <select
+              value={supplierName}
+              onChange={(e) => {
+                if (e.target.value === "__NEW_SUPPLIER__") {
+                  setIsNewSupplier(true);
+                  setSupplierName("");
+                } else {
+                  setSupplierName(e.target.value);
+                }
+              }}
+              className="mt-1 h-8 w-full rounded-lg border border-input bg-background px-2 text-xs font-semibold outline-none focus:ring-2 focus:ring-primary/30"
+            >
+              {allSupplierOptions.map((name) => (
+                <option key={name} value={name}>
+                  {name}
+                </option>
+              ))}
+              <option value="__NEW_SUPPLIER__">+ Nouveau fournisseur…</option>
+            </select>
+          ) : (
+            <div className="mt-1 flex gap-1">
+              <Input
+                value={supplierName}
+                onChange={(e) => setSupplierName(e.target.value)}
+                placeholder="Nom du fournisseur..."
+                className="h-8 rounded-lg bg-background text-xs font-semibold"
+                autoFocus
+                required
+              />
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  setIsNewSupplier(false);
+                  setSupplierName(purchase.supplierName);
+                }}
+                className="h-8 px-2 rounded-lg text-[10px]"
+                title="Revenir à la liste"
+              >
+                Liste
+              </Button>
+            </div>
+          )}
         </div>
 
         <div>
