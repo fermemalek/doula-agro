@@ -123,10 +123,12 @@ function EditPurchaseInlineForm({
   purchase,
   onSave,
   onCancel,
+  supplierOptions = [],
 }: {
   purchase: SupplierPurchase;
   onSave: (id: string, patch: Partial<SupplierPurchase>) => void;
   onCancel: () => void;
+  supplierOptions?: string[];
 }) {
   const [supplierName, setSupplierName] = useState(purchase.supplierName);
   const [purchaseDate, setPurchaseDate] = useState(purchase.purchaseDate);
@@ -187,7 +189,7 @@ function EditPurchaseInlineForm({
               <span className="text-primary font-black underline">{purchase.productName}</span>
             </h4>
             <p className="text-[10px] text-muted-foreground">
-              Ajustez la quantité, le prix unitaire ou la situation de paiement. Les totaux sont recalculés en direct.
+              Ajustez le fournisseur, la quantité, le prix unitaire ou la situation de paiement. Les totaux sont recalculés en direct.
             </p>
           </div>
         </div>
@@ -196,7 +198,24 @@ function EditPurchaseInlineForm({
         </Button>
       </div>
 
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+      <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 text-xs">
+        <div>
+          <Label className="text-[10px] font-bold text-muted-foreground">Fournisseur</Label>
+          <Input
+            value={supplierName}
+            onChange={(e) => setSupplierName(e.target.value)}
+            placeholder="ex: AGRIMAX..."
+            list="edit-suppliers-list"
+            className="mt-1 h-8 rounded-lg bg-background text-xs font-semibold"
+            required
+          />
+          <datalist id="edit-suppliers-list">
+            {supplierOptions.map((name) => (
+              <option key={name} value={name} />
+            ))}
+          </datalist>
+        </div>
+
         <div>
           <Label className="text-[10px] font-bold text-muted-foreground">Date d'achat</Label>
           <Input
@@ -2039,10 +2058,17 @@ function ProgrammesPage() {
               {/* Panneau de modification de ligne sélectionnée */}
               {editingPurchase && (
                 <EditPurchaseInlineForm
+                  key={editingPurchase.id}
                   purchase={editingPurchase}
+                  supplierOptions={supplierSummaries.map((s) => s.name)}
                   onSave={(id, patch) => {
+                    const prevSupplier = editingPurchase.supplierName;
                     updatePurchase(id, patch);
-                    toast.success("Ligne d'achat modifiée avec succès !");
+                    if (patch.supplierName && patch.supplierName !== prevSupplier) {
+                      toast.success(`Achat transféré vers « ${patch.supplierName} » !`);
+                    } else {
+                      toast.success("Ligne d'achat modifiée avec succès !");
+                    }
                     setEditingPurchase(null);
                   }}
                   onCancel={() => setEditingPurchase(null)}
