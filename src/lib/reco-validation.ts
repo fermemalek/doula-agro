@@ -795,6 +795,16 @@ export async function validateRecommendationAndPurchases({
     );
   }
 
+  // Précontrôle sans mutation : un prix inconnu ne vaut pas zéro.
+  const preflightSuppliers = getSuppliersSnapshot();
+  const preflightStock = checkRecoStock(reco, preflightSuppliers.length > 0 ? preflightSuppliers : suppliers, parcels, 1, targetParcels);
+  for (const item of preflightStock.missingItems) {
+    if (typeof item.price !== "number" || !Number.isFinite(item.price) || item.price < 0 ||
+        !Number.isFinite(item.missing) || item.missing <= 0) {
+      throw new Error(`Prix ou quantité manquante invalide : ${item.name}`);
+    }
+  }
+
   // 2. Nettoyer les achats précédents associés à cette recommandation
   deletePurchasesForReco(reco.id);
   removeModuleRecordsByRecoId(reco.id);
@@ -821,7 +831,10 @@ export async function validateRecommendationAndPurchases({
   if (stockReport.hasMissingStock && stockReport.missingItems.length > 0) {
     for (const item of stockReport.missingItems) {
       const missingQty = item.missing;
-      const unitPrice = item.price || 0;
+      const unitPrice = item.price;
+      if (typeof unitPrice !== "number" || !Number.isFinite(unitPrice) || unitPrice < 0) {
+        throw new Error(`Prix inconnu ou invalide : ${item.name}`);
+      }
       const totalCost = parseFloat((missingQty * unitPrice).toFixed(2));
       const purchaseId = `p-reco-${reco.id}-${encodeURIComponent(JSON.stringify([item.name, item.unit]))}`;
 
