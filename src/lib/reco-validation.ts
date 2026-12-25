@@ -897,10 +897,6 @@ export async function validateRecommendationAndPurchases({
       );
 
       const phaseInfo = getHydraulicPhaseForDate(plannedStartDate);
-      const effectiveFertIrrigStr =
-        options.customFertIrrigationTime ||
-        program.irrigationTime ||
-        (phaseInfo.phase >= 2 ? "1h00" : "1h30");
       const groupDurationMinutes = options.customFertIrrigationTime
         ? parseDurationToMinutes(options.customFertIrrigationTime)
         : phaseInfo.phase >= 2
@@ -1115,7 +1111,6 @@ export async function validateRecommendationAndPurchases({
       }
 
       for (const item of scheduledGroups) {
-        const groupDurationMinutes = parseDurationToMinutes(program.irrigationTime || "1h30");
         const startHourStr = formatMinutesToHHMM(item.startMinute);
         const endHourMinutes = item.startMinute + groupDurationMinutes;
         const endHourStr = formatMinutesToHHMM(endHourMinutes);
@@ -1158,7 +1153,7 @@ export async function validateRecommendationAndPurchases({
             wettingTime: program.wettingTime,
             injectionTime: program.injectionTime,
             rinsingTime: program.rinsingTime,
-            irrigationTime: effectiveFertIrrigStr,
+            irrigationTime: `${Math.floor(groupDurationMinutes / 60)}h${String(groupDurationMinutes % 60).padStart(2, "0")}`,
             pureIrrigationTime: options.customPureIrrigationTime || program.pureIrrigationTime || (phaseInfo.nightWaterMinutes > 0 ? `${Math.floor(phaseInfo.nightWaterMinutes / 60)}h${String(phaseInfo.nightWaterMinutes % 60).padStart(2, "0")}` : "0h"),
             slotLabel: item.slotLabel,
             // Statut selon option : "execute" si demandé, ou "planifie" par défaut
