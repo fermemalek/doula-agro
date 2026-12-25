@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'none'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Doula Agro TEST C9</title><link rel="stylesheet" href="app.css"></head><body>
+<h1>Doula Agro – TEST C9 isolé</h1><p>Uniquement trois magasins hors ligne fictifs. Aucune sauvegarde serveur, aucun traitement ni synchronisation.</p><p id="ag-ready">Initialisation</p>
+<section aria-label="Sauvegarde de recette"><h2>Sauvegarde hors ligne chiffrée</h2>
+<label>Mot de passe <input type="password" id="ag-password" autocomplete="new-password"></label>
+<label>Confirmation export <input type="password" id="ag-confirm" autocomplete="new-password"></label>
+<button id="ag-export" disabled>Exporter chiffré (SAF)</button><button id="ag-open" disabled>Ouvrir et vérifier (SAF)</button><button id="ag-restore" disabled>Restaurer uniquement dans une nouvelle base TEST</button>
+<p role="status" id="ag-status"></p><ul id="ag-counts"></ul></section>
+<section aria-label="Rappels de recette"><h2>Notifications fictives</h2><p>A et B à échéance identique. Modification/annulation ciblée. Aucun FCM.</p>
+<button id="ag-notif-start" disabled>Planifier A et B (TEST)</button><button id="ag-notif-cancel-a" disabled>Annuler A seulement</button><button id="ag-notif-state" disabled>Relire journal du pont</button>
+<p role="status" id="ag-notif-status"></p><pre id="ag-notif-proof"></pre></section><script type="module" src="main.mjs"></script></body></html>
