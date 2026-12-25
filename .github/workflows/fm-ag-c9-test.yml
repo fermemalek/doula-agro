@@ -1,4 +1,4 @@
-name: AG C9 APK TEST ONLY
+name: AG C10 APK TEST ONLY
 on:
   push:
     branches: ['test/fm-apk-sim-ag-001']
@@ -28,41 +28,46 @@ jobs:
           test -x "$ANDROID_HOME/build-tools/35.0.0/apksigner"
           test -x "$ANDROID_HOME/build-tools/35.0.0/aapt"
           test -f "$ANDROID_HOME/licenses/android-sdk-license"
-      - name: Build only isolated test harness and APK
+      - name: Build only isolated business test interface and APK
         shell: bash
         run: |
           set -euo pipefail
-          d="$(mktemp -d "$RUNNER_TEMP/ag-c9-disposable-XXXXXX")"
+          d="$(mktemp -d "$RUNNER_TEMP/ag-c10-disposable-XXXXXX")"
           git archive HEAD | tar -x -C "$d"
           cd "$d"
           npm ci --ignore-scripts --no-audit --no-fund
-          python tests/ag-c9/prepare.py --disposable-ag-c9
+          python tests/ag-c10/patch-disposable.py --prepare-c10-fixture
+          ./node_modules/.bin/vite build --config tests/ag-c10/vite.config.mjs --mode test
+          if grep -RilE 'agrimax|supabase\.co|SUPABASE_(URL|ANON_KEY)' dist-ag-c10; then exit 1; fi
+          CHROME_PATH="$(command -v google-chrome || command -v chromium)" node tests/ag-c10/check-web.mjs | tee "$RUNNER_TEMP/ag-c10-web-proof.json"
+          python tests/ag-c10/prepare.py --disposable-ag-c10
           cd android
           chmod +x gradlew
           ./gradlew --no-daemon assembleDebug assembleDebugAndroidTest
           mkdir -p "$GITHUB_WORKSPACE/test-artifacts"
-          cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/test-artifacts/AG_TESTSIM_C9.apk"
-          cp app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk "$GITHUB_WORKSPACE/test-artifacts/AG_TESTSIM_C9_ANDROIDTEST.apk"
+          cp "$RUNNER_TEMP/ag-c10-web-proof.json" "$GITHUB_WORKSPACE/test-artifacts/web-proof.json"
+          cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/test-artifacts/AG_TESTSIM_C10.apk"
+          cp app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk "$GITHUB_WORKSPACE/test-artifacts/AG_TESTSIM_C10_ANDROIDTEST.apk"
       - name: Verify package, permissions, allowBackup, signature
         run: |
           set -euo pipefail
           cd test-artifacts
           aapt="$ANDROID_HOME/build-tools/35.0.0/aapt"
           signer="$ANDROID_HOME/build-tools/35.0.0/apksigner"
-          "$aapt" dump badging AG_TESTSIM_C9.apk > manifest-badging.txt
-          grep -F "package: name='com.doula.agro.testsim.c9'" manifest-badging.txt
-          "$aapt" dump permissions AG_TESTSIM_C9.apk > permissions.txt
+          "$aapt" dump badging AG_TESTSIM_C10.apk > manifest-badging.txt
+          grep -F "package: name='com.doula.agro.testsim.c10'" manifest-badging.txt
+          "$aapt" dump permissions AG_TESTSIM_C10.apk > permissions.txt
           ! grep -E 'android.permission.(INTERNET|CAMERA|READ_EXTERNAL_STORAGE|WRITE_EXTERNAL_STORAGE|READ_MEDIA_IMAGES|USE_EXACT_ALARM|ACCESS_NOTIFICATION_POLICY|REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)' permissions.txt
-          "$aapt" dump xmltree AG_TESTSIM_C9.apk AndroidManifest.xml > manifest-xmltree.txt
+          "$aapt" dump xmltree AG_TESTSIM_C10.apk AndroidManifest.xml > manifest-xmltree.txt
           grep -E 'android:allowBackup.*0x0$' manifest-xmltree.txt
-          "$aapt" dump badging AG_TESTSIM_C9_ANDROIDTEST.apk > test-manifest-badging.txt
-          grep -F "package: name='com.doula.agro.testsim.c9.test'" test-manifest-badging.txt
-          "$signer" verify --verbose --print-certs AG_TESTSIM_C9.apk > signature-app.txt
-          "$signer" verify --verbose --print-certs AG_TESTSIM_C9_ANDROIDTEST.apk > signature-androidtest.txt
+          "$aapt" dump badging AG_TESTSIM_C10_ANDROIDTEST.apk > test-manifest-badging.txt
+          grep -F "package: name='com.doula.agro.testsim.c10.test'" test-manifest-badging.txt
+          "$signer" verify --verbose --print-certs AG_TESTSIM_C10.apk > signature-app.txt
+          "$signer" verify --verbose --print-certs AG_TESTSIM_C10_ANDROIDTEST.apk > signature-androidtest.txt
           sha256sum *.apk > SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: AG-TESTSIM-C9-ISOLATED-APKS
+          name: AG-TESTSIM-C10-ISOLATED-APKS
           path: test-artifacts/
           retention-days: 3
           if-no-files-found: error
