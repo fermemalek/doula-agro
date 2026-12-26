@@ -81,16 +81,92 @@ public final class FmAGWebViewTest{
  static void disableIfActive(ActivityScenario<MainActivity>s,String title)throws Exception{String q=JSONObject.quote(title);String js="(()=>{const li=[...document.querySelectorAll('li')].find(x=>x.textContent.includes("+q+"));const b=li?.querySelector('[role=switch]');if(b?.getAttribute('aria-checked')==='true')b.click();return true})()";assertEquals("true",eval(s,js));}
  static void disableBackupReminders(ActivityScenario<MainActivity>s)throws Exception{for(String title:new String[]{"C10-FICTIF-SAUVEGARDE","C10-SOURCE-APRES-EXPORT"})disableIfActive(s,title);}
  static String nearTime(ActivityScenario<MainActivity>s,long lead)throws Exception{return eval(s,"new Intl.DateTimeFormat('en-GB',{timeZone:'Africa/Algiers',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(Date.now()+"+lead+"))").replace("\"","");}
+ static java.util.List<UiObject2> exactLabels(UiDevice d,String text){
+  java.util.List<UiObject2> out=new java.util.ArrayList<>();
+  for(UiObject2 n:d.findObjects(By.pkg(ExactSettingsPolicy.SETTINGS).text(text)))if(!out.contains(n))out.add(n);
+  for(UiObject2 n:d.findObjects(By.pkg(ExactSettingsPolicy.SETTINGS).desc(text)))if(!out.contains(n))out.add(n);
+  return out;
+ }
+ static final ExactSettingsPolicy.Semantics<UiObject2> SETTINGS_SEMANTICS=new ExactSettingsPolicy.Semantics<UiObject2>(){
+  public UiObject2 parent(UiObject2 n){return n.getParent();}
+  public String pkg(UiObject2 n){return n.getApplicationPackage();}
+  public boolean checkable(UiObject2 n){return n.isCheckable();}
+  public boolean clickable(UiObject2 n){return n.isClickable();}
+  public boolean enabled(UiObject2 n){return n.isEnabled();}
+  public boolean checked(UiObject2 n){return n.isChecked();}
+ };
+ static UiObject2 chooseExactControl(Context c,UiDevice d,String label){
+  return ExactSettingsPolicy.select(d.getCurrentPackageName(),exact(c),exactLabels(d,label),
+    exactLabels(d,ExactSettingsPolicy.PAGE),exactLabels(d,ExactSettingsPolicy.ALLOW),
+    d.findObjects(By.pkg(ExactSettingsPolicy.SETTINGS).checkable(true)),SETTINGS_SEMANTICS);
+ }
+ static String safeSettingsText(String v,String app){
+  if(v==null||v.isEmpty())return "";
+  if(v.equals(app))return "TEST_APP_LABEL";
+  if(v.equals(ExactSettingsPolicy.PAGE))return "ALARMS_PAGE_TITLE";
+  if(v.equals(ExactSettingsPolicy.ALLOW))return "PERMISSION_LABEL";
+  return "REDACTED";
+ }
+ static void permissionDiagnostic(Context c,UiDevice d,String app){
+  if(!ExactSettingsPolicy.SETTINGS.equals(d.getCurrentPackageName())){
+   Log.w("FM_AG_TEST","C12 diagnostic skipped: Settings not foreground");return;
+  }
+  try{
+   java.io.ByteArrayOutputStream xml=new java.io.ByteArrayOutputStream();d.dumpWindowHierarchy(xml);
+   javax.xml.parsers.DocumentBuilderFactory f=javax.xml.parsers.DocumentBuilderFactory.newInstance();
+   f.setFeature("http://apache.org/xml/features/disallow-doctype-decl",true);
+   f.setExpandEntityReferences(false);
+   org.w3c.dom.NodeList nodes=f.newDocumentBuilder().parse(new java.io.ByteArrayInputStream(xml.toByteArray())).getElementsByTagName("node");
+   int count=0;
+   for(int j=0;j<nodes.getLength()&&count<150;j++){
+    org.w3c.dom.Element e=(org.w3c.dom.Element)nodes.item(j);
+    if(!ExactSettingsPolicy.SETTINGS.equals(e.getAttribute("package")))continue;
+    int depth=0;org.w3c.dom.Node a=e.getParentNode();while(a!=null){if("node".equals(a.getNodeName()))depth++;a=a.getParentNode();}
+    // Do not log or save raw UI XML, private text, or unrelated windows.
+    Log.i("FM_AG_TEST","C12 hierarchy depth="+depth+" index="+j+" class="+e.getAttribute("class")+" resource="+e.getAttribute("resource-id")
+     +" label="+safeSettingsText(e.getAttribute("text"),app)+" desc="+safeSettingsText(e.getAttribute("content-desc"),app)
+     +" checkable="+e.getAttribute("checkable")+" checked="+e.getAttribute("checked")+" clickable="+e.getAttribute("clickable")
+     +" enabled="+e.getAttribute("enabled")+" bounds="+e.getAttribute("bounds"));count++;
+   }
+   Log.i("FM_AG_TEST","C12 hierarchy Settings-only nodes="+count+" cappedAt=150");
+  }catch(Exception x){Log.w("FM_AG_TEST","C12 hierarchy unavailable: "+x.getClass().getSimpleName());}
+  // Screenshot only when the foreground and unique test app identity are still verified.
+  try{
+   if(ExactSettingsPolicy.SETTINGS.equals(d.getCurrentPackageName())&&exactLabels(d,app).size()==1&&exactLabels(d,ExactSettingsPolicy.PAGE).size()==1){
+    java.io.File base=c.getExternalFilesDir(null);if(base==null)throw new IllegalStateException("test artifact directory unavailable");
+    java.io.File dir=new java.io.File(base,"fm-ag-c12-diagnostics");if(!dir.isDirectory()&&!dir.mkdirs())throw new IllegalStateException("diagnostics mkdir failed");
+    java.io.File png=new java.io.File(dir,"exact-settings-"+System.currentTimeMillis()+"-"+java.util.UUID.randomUUID()+".png");
+    Log.i("FM_AG_TEST","C12 screenshot saved="+d.takeScreenshot(png)+" path="+png.getAbsolutePath());
+   }else Log.w("FM_AG_TEST","C12 screenshot skipped: target identity not verified");
+  }catch(Exception x){Log.w("FM_AG_TEST","C12 screenshot unavailable: "+x.getClass().getSimpleName());}
+ }
  static void openExactSettings(Context c,UiDevice d)throws Exception{
-  if(exact(c))return;assertTrue(Build.VERSION.SDK_INT>=31);assertEquals("com.doula.agro.testsim.c10",c.getPackageName());
+  if(exact(c))return;
+  assertTrue(Build.VERSION.SDK_INT>=31);assertEquals("com.doula.agro.testsim.c10",c.getPackageName());
   String label=c.getApplicationInfo().loadLabel(c.getPackageManager()).toString();
-  Intent i=new Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,Uri.parse("package:"+c.getPackageName())).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);c.startActivity(i);
-  assertTrue("Settings package not visible",d.wait(Until.hasObject(By.pkg("com.android.settings")),15000));
-  assertTrue("Wrong settings target, sandbox label absent: "+label,d.wait(Until.hasObject(By.text(label)),15000));
-  d.wait(Until.hasObject(By.clazz("android.widget.Switch")),10000);List<UiObject2> switches=d.findObjects(By.clazz("android.widget.Switch"));
-  assertEquals("Exact permission Settings screen ambiguous; no change made",1,switches.size());UiObject2 grant=switches.get(0);assertFalse("Switch inconsistent with AlarmManager",grant.isChecked());grant.click();
-  long stop=SystemClock.elapsedRealtime()+15000;while(!exact(c)&&SystemClock.elapsedRealtime()<stop)SystemClock.sleep(250);
-  assertTrue("Exact permission not granted via actual Android Settings UI",exact(c));Log.i("FM_AG_TEST","special access exact confirmed by AlarmManager, test package only");d.pressBack();
+  assertEquals("Doula Agro TEST C10",label);
+  Intent i=new Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,Uri.parse("package:"+c.getPackageName())).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+  try{
+   c.startActivity(i);UiObject2 grant=null;String last="Settings page not loaded";
+   long limit=SystemClock.elapsedRealtime()+15000;
+   while(SystemClock.elapsedRealtime()<limit){
+    try{grant=chooseExactControl(c,d,label);break;}
+    catch(IllegalStateException|androidx.test.uiautomator.StaleObjectException e){last=String.valueOf(e.getMessage());}
+    SystemClock.sleep(250);
+   }
+   assertNotNull("Exact Settings selector refused; no change made: "+last,grant);
+   // Revalidate entire page after animation/staleness and immediately before the only click.
+   UiObject2 confirmed=chooseExactControl(c,d,label);
+   assertTrue("Exact Settings target changed; no change made",grant.equals(confirmed));
+   assertFalse("Exact permission changed unexpectedly",exact(c));
+   Log.i("FM_AG_TEST","C12 Settings verified target="+label+" labelled checkable unique and unchecked class="+confirmed.getClassName());
+   confirmed.click();
+   long stop=SystemClock.elapsedRealtime()+15000;
+   while(!exact(c)&&SystemClock.elapsedRealtime()<stop)SystemClock.sleep(250);
+   assertTrue("Exact permission not granted via actual Android Settings UI",exact(c));
+   Log.i("FM_AG_TEST","special access exact confirmed by AlarmManager, test package only");
+   d.pressBack();
+  }catch(AssertionError|RuntimeException e){permissionDiagnostic(c,d,label);throw e;}
  }
  static String proof="JSON.parse(document.querySelector('#ag-notif-proof').textContent)";
  static void reconcile(ActivityScenario<MainActivity>s)throws Exception{click(s,"ag-reconcile");waitTrue(s,"(()=>{try{return "+proof+".complete===true}catch{return false}})()","Journal planifié");}
