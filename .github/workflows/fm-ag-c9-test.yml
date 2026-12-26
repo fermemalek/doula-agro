@@ -1,4 +1,4 @@
-name: AG C12 APK TEST ONLY
+name: AG C13 APK TEST ONLY
 on:
   push:
     branches: ['test/fm-apk-sim-ag-001']
@@ -38,6 +38,8 @@ jobs:
           npm ci --ignore-scripts --no-audit --no-fund
           node --test tests/ag-c10/policy-permission.test.mjs | tee "$RUNNER_TEMP/ag-c11-policy-proof.txt"
           java tests/ag-c10/ExactSettingsPolicy.java | tee "$RUNNER_TEMP/ag-c12-exact-settings-proof.txt"
+          java tests/ag-c10/WebViewIntegerWire.java | tee "$RUNNER_TEMP/ag-c13-java-wire-proof.txt"
+          node --test tests/ag-c10/wire-js.test.mjs | tee "$RUNNER_TEMP/ag-c13-js-wire-proof.txt"
           python tests/ag-c10/patch-disposable.py --prepare-c10-fixture
           ./node_modules/.bin/vite build --config tests/ag-c10/vite.config.mjs --mode test
           if grep -RilE 'agrimax|supabase\.co|SUPABASE_(URL|ANON_KEY)' dist-ag-c10; then exit 1; fi
@@ -49,6 +51,8 @@ jobs:
           mkdir -p "$GITHUB_WORKSPACE/test-artifacts"
           cp "$RUNNER_TEMP/ag-c11-policy-proof.txt" "$GITHUB_WORKSPACE/test-artifacts/policy-proof.txt"
           cp "$RUNNER_TEMP/ag-c12-exact-settings-proof.txt" "$GITHUB_WORKSPACE/test-artifacts/exact-settings-proof.txt"
+          cp "$RUNNER_TEMP/ag-c13-java-wire-proof.txt" "$GITHUB_WORKSPACE/test-artifacts/java-wire-proof.txt"
+          cp "$RUNNER_TEMP/ag-c13-js-wire-proof.txt" "$GITHUB_WORKSPACE/test-artifacts/js-wire-proof.txt"
           cp "$RUNNER_TEMP/ag-c10-web-proof.json" "$GITHUB_WORKSPACE/test-artifacts/web-proof.json"
           cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/test-artifacts/AG_TESTSIM_C10.apk"
           cp app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk "$GITHUB_WORKSPACE/test-artifacts/AG_TESTSIM_C10_ANDROIDTEST.apk"
@@ -71,7 +75,7 @@ jobs:
           sha256sum *.apk > SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: AG-TESTSIM-C12-ISOLATED-APKS
+          name: AG-TESTSIM-C13-ISOLATED-APKS
           path: test-artifacts/
           retention-days: 3
           if-no-files-found: error

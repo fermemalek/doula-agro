@@ -80,7 +80,14 @@ public final class FmAGWebViewTest{
  static NotificationManager notifications(Context c){if(Build.VERSION.SDK_INT>=33)InstrumentationRegistry.getInstrumentation().getUiAutomation().grantRuntimePermission(c.getPackageName(),Manifest.permission.POST_NOTIFICATIONS);NotificationManager m=(NotificationManager)c.getSystemService(Context.NOTIFICATION_SERVICE);assertNotNull(m);assertTrue(m.areNotificationsEnabled());return m;}
  static void disableIfActive(ActivityScenario<MainActivity>s,String title)throws Exception{String q=JSONObject.quote(title);String js="(()=>{const li=[...document.querySelectorAll('li')].find(x=>x.textContent.includes("+q+"));const b=li?.querySelector('[role=switch]');if(b?.getAttribute('aria-checked')==='true')b.click();return true})()";assertEquals("true",eval(s,js));}
  static void disableBackupReminders(ActivityScenario<MainActivity>s)throws Exception{for(String title:new String[]{"C10-FICTIF-SAUVEGARDE","C10-SOURCE-APRES-EXPORT"})disableIfActive(s,title);}
- static String nearTime(ActivityScenario<MainActivity>s,long lead)throws Exception{return eval(s,"new Intl.DateTimeFormat('en-GB',{timeZone:'Africa/Algiers',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(Date.now()+"+lead+"))").replace("\"","");}
+ static String nearTime(ActivityScenario<MainActivity>s,long lead)throws Exception{return WebViewIntegerWire.time(eval(s,"new Intl.DateTimeFormat('en-GB',{timeZone:'Africa/Algiers',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(Date.now()+"+lead+"))"));}
+ static String integerWireJs(String expression,long max){return "(()=>{const n=("+expression+");return Number.isSafeInteger(n)&&n>0&&n<="+max+"?String(n):null})()";}
+ static int evalId(ActivityScenario<MainActivity>s,String expression)throws Exception{return WebViewIntegerWire.id(eval(s,integerWireJs(expression,WebViewIntegerWire.MAX_NATIVE_ID)));}
+ static long evalDue(ActivityScenario<MainActivity>s,String first)throws Exception{
+  String epoch=eval(s,integerWireJs("Date.parse("+first+".dueAt)",WebViewIntegerWire.MAX_EPOCH));
+  String iso=eval(s,first+".dueAt");
+  return WebViewIntegerWire.due(epoch,iso,System.currentTimeMillis(),30000,180000);
+ }
  static java.util.List<UiObject2> exactLabels(UiDevice d,String text){
   java.util.List<UiObject2> out=new java.util.ArrayList<>();
   for(UiObject2 n:d.findObjects(By.pkg(ExactSettingsPolicy.SETTINGS).text(text)))if(!out.contains(n))out.add(n);
@@ -171,7 +178,14 @@ public final class FmAGWebViewTest{
  static String proof="JSON.parse(document.querySelector('#ag-notif-proof').textContent)";
  static void reconcile(ActivityScenario<MainActivity>s)throws Exception{click(s,"ag-reconcile");waitTrue(s,"(()=>{try{return "+proof+".complete===true}catch{return false}})()","Journal planifié");}
  static void waitMode(ActivityScenario<MainActivity>s,String name,String mode,boolean exact)throws Exception{String q=JSONObject.quote(name),m=JSONObject.quote(mode);waitTrue(s,"(()=>{try{const p="+proof+";const a=p.actual.filter(x=>x.title.includes("+q+"));return p.capabilities.notifications===true&&p.capabilities.exact==="+exact+"&&a.length>0&&a.every(x=>x.actualMode==="+m+")}catch{return false}})()","Mode réel "+mode);}
- static int[] ids(ActivityScenario<MainActivity>s,String name)throws Exception{String x=eval(s,"JSON.stringify("+proof+".actual.filter(x=>x.title.includes("+JSONObject.quote(name)+")).map(x=>x.id))");org.json.JSONArray ar=new org.json.JSONArray(new org.json.JSONTokener(x).nextValue().toString());assertTrue(ar.length()>0);int[] a=new int[ar.length()];for(int j=0;j<a.length;j++)a[j]=ar.getInt(j);return a;}
+ static int[] ids(ActivityScenario<MainActivity>s,String name)throws Exception{
+  String x=eval(s,"(()=>{const a="+proof+".actual.filter(x=>x.title.includes("+JSONObject.quote(name)+")).map(x=>x.id);return a.every(n=>Number.isSafeInteger(n)&&n>0&&n<="+WebViewIntegerWire.MAX_NATIVE_ID+")?JSON.stringify(a.map(String)):null})()");
+  Object encoded=new org.json.JSONTokener(x).nextValue();assertTrue("Array wire must be quoted JSON",encoded instanceof String);
+  org.json.JSONArray ar=new org.json.JSONArray((String)encoded);assertTrue(ar.length()>0);
+  int[] a=new int[ar.length()];java.util.Set<Integer> seen=new java.util.HashSet<>();
+  for(int j=0;j<a.length;j++){Object r=ar.get(j);assertTrue("Array ID must be string",r instanceof String);a[j]=WebViewIntegerWire.idText((String)r);assertTrue("Duplicate native ID",seen.add(a[j]));}
+  return a;
+ }
  static void absent(ActivityScenario<MainActivity>s,String name)throws Exception{String q=JSONObject.quote(name);waitTrue(s,"(()=>{try{return !"+proof+".actual.some(x=>x.title.includes("+q+"))}catch{return false}})()","Annulation ciblée "+name);}
  @Test public void test02_approximationHonneteSansExact()throws Exception{
   Context c=ctx();NotificationManager m=notifications(c);Assume.assumeFalse("Exact déjà accordé: branche absence non applicable sur ce device (test pur 6/6 distinct)",exact(c));
@@ -190,10 +204,10 @@ public final class FmAGWebViewTest{
    navigate(s,"configuration");ready(s);navigate(s,"rappels");disableBackupReminders(s);disableIfActive(s,"C10-APPROX-PROBE");String time=nearTime(s,180000);
    addReminder(s,"C10-ALARME-A",time);addReminder(s,"C10-ALARME-B",time);reconcile(s);waitMode(s,"C10-ALARME-A","exact",true);waitMode(s,"C10-ALARME-B","exact",true);
    allA=ids(s,"C10-ALARME-A");allB=ids(s,"C10-ALARME-B");String first=proof+".actual.filter(x=>x.title.includes('C10-ALARME-B')).sort((a,b)=>Date.parse(a.dueAt)-Date.parse(b.dueAt))[0]";
-   idB=Integer.parseInt(eval(s,first+".id"));due=Long.parseLong(eval(s,"Date.parse("+first+".dueAt)"));long remaining=due-System.currentTimeMillis();assertTrue("Due incohérent: "+remaining,remaining>30000&&remaining<=180000);
+   idB=evalId(s,first+".id");due=evalDue(s,first);long remaining=due-System.currentTimeMillis();assertTrue("Due incohérent: "+remaining,remaining>30000&&remaining<=180000);
    Log.i("FM_AG_TEST","exact B id="+idB+" now="+System.currentTimeMillis()+" due="+due+" delta="+remaining);
    disableIfActive(s,"C10-ALARME-A");reconcile(s);absent(s,"C10-ALARME-A");waitMode(s,"C10-ALARME-B","exact",true);
-   assertEquals(idB,Integer.parseInt(eval(s,first+".id")));assertTrue(exact(c));
+   assertEquals(idB,evalId(s,first+".id"));assertTrue(exact(c));
   }
   try{long stop=SystemClock.elapsedRealtime()+Math.max(0,due-System.currentTimeMillis())+90000;boolean received=false;while(SystemClock.elapsedRealtime()<stop){for(int id:allA)assertFalse("A annulée livrée",active(m,id));if(active(m,idB)){received=true;break;}SystemClock.sleep(500);}assertTrue("B exacte jamais reçue par OS",received);Log.i("FM_AG_TEST","B OS reçu id="+idB+" latency="+(System.currentTimeMillis()-due));assertTrue("B livrée avant échéance",System.currentTimeMillis()>=due);long grace=SystemClock.elapsedRealtime()+5000;while(SystemClock.elapsedRealtime()<grace){for(int id:allA)assertFalse("A annulée tardive",active(m,id));SystemClock.sleep(500);}}
   finally{for(int id:allB)m.cancel("FM_NOTIFICATION",id);try(ActivityScenario<MainActivity>s=ActivityScenario.launch(MainActivity.class)){navigate(s,"configuration");ready(s);navigate(s,"rappels");disableIfActive(s,"C10-ALARME-A");disableIfActive(s,"C10-ALARME-B");reconcile(s);absent(s,"C10-ALARME-B");}}

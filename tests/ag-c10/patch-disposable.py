@@ -47,3 +47,4 @@ target=d/'androidTest/com/doula/agro/testsim/c10/FmAGWebViewTest.java'
 target.parent.mkdir(parents=True)
 shutil.copyfile(d/'FmAGWebViewTest.java',target)
 shutil.copyfile(d/'ExactSettingsPolicy.java',target.with_name('ExactSettingsPolicy.java'))
+shutil.copyfile(d/'WebViewIntegerWire.java',target.with_name('WebViewIntegerWire.java'))
