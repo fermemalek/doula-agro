@@ -12,10 +12,11 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Shield, HardHat, FlaskConical, Settings as SettingsIcon, Image as ImageIcon, RotateCcw, ArrowLeft, Languages } from "lucide-react";
+import { Shield, HardHat, FlaskConical, Settings as SettingsIcon, Image as ImageIcon, RotateCcw, ArrowLeft, Languages, Download } from "lucide-react";
 import { useRole } from "@/lib/role";
 import { saveConfig, getConfig, type ConfigRole } from "@/lib/config-store";
 import { resetFarmData } from "@/lib/cloud/admin-reset";
+import { downloadBackupExport } from "@/lib/backup-export";
 import { supabase } from "@/integrations/supabase/client";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -42,6 +43,40 @@ function ConfigPage() {
   const [resetOpen, setResetOpen] = useState(false);
   const [confirmText, setConfirmText] = useState("");
   const [resetting, setResetting] = useState(false);
+  const [exportBusy, setExportBusy] = useState(false);
+  const [exportNote, setExportNote] = useState<string | null>(null);
+
+  const onExportBackup = async () => {
+    setExportBusy(true);
+    setExportNote(null);
+    try {
+      const res = await downloadBackupExport();
+      const partialMsg =
+        res.completeness === "partial"
+          ? lang === "ar"
+            ? `تصدير جزئي (${res.warnings.length} تنبيهات) — SHA-256: ${res.checksumSha256.slice(0, 12)}…`
+            : `Export partiel (${res.warnings.length} avertissement(s)) — SHA-256 : ${res.checksumSha256.slice(0, 12)}…`
+          : lang === "ar"
+            ? `تم التصدير بنجاح — SHA-256: ${res.checksumSha256.slice(0, 12)}…`
+            : `Export terminé — SHA-256 : ${res.checksumSha256.slice(0, 12)}…`;
+      setExportNote(`${res.fileName} — ${partialMsg}`);
+      toast.success(
+        lang === "ar"
+          ? `تم تنزيل ملف النسخة الاحتياطية (${res.fileName})`
+          : `Export téléchargé (${res.fileName})`
+      );
+    } catch (error) {
+      toast.error(
+        error instanceof Error
+          ? error.message
+          : lang === "ar"
+            ? "فشل تصدير النسخة الاحتياطية"
+            : "Échec de l'export de sauvegarde"
+      );
+    } finally {
+      setExportBusy(false);
+    }
+  };
 
   const doReset = async () => {
     setResetting(true);
@@ -245,6 +280,36 @@ function ConfigPage() {
         <Button className="w-full" size="lg" onClick={onValidate}>
           Valider et continuer
         </Button>
+
+        <Card className="p-5 space-y-3">
+          <h2 className="font-semibold">
+            {lang === "ar" ? "حفظ / تصدير البيانات" : "Sauvegarder / Exporter"}
+          </h2>
+          <p className="text-xs text-muted-foreground">
+            {lang === "ar"
+              ? "تنزيل نسخة للقراءة فقط (JSON) من البيانات المحلية والجداول المتاحة لحسابك، مع بصمة SHA-256. لا يتم حذف أو تعديل أو استعادة أي بيانات. صور Supabase Storage غير مضمّنة."
+              : "Télécharge une archive JSON indépendante et horodatée (lecture seule, avec empreinte SHA-256) des données locales et des tables accessibles à votre session. Aucune suppression, modification ni restauration. Les photos Supabase Storage ne sont pas incluses."}
+          </p>
+          <Button
+            type="button"
+            variant="outline"
+            className="w-full gap-2"
+            disabled={exportBusy}
+            onClick={onExportBackup}
+          >
+            <Download className="h-4 w-4" />
+            {exportBusy
+              ? lang === "ar"
+                ? "جاري تحضير التصدير…"
+                : "Préparation de l'export…"
+              : lang === "ar"
+                ? "حفظ / تصدير (JSON)"
+                : "Sauvegarder / Exporter (JSON)"}
+          </Button>
+          {exportNote && (
+            <p className="text-xs text-muted-foreground break-all">{exportNote}</p>
+          )}
+        </Card>
 
         {isAdmin && (
           <Card className="p-5 space-y-3 border-destructive/40">
