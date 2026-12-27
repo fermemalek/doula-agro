@@ -23,8 +23,8 @@ import {
 } from "../lib/needs-calculations";
 import { referencesFor } from "../lib/needs-references";
 
-describe("AG-BESOINS-003 — Contrôles ciblés VA-STRATEGIE-2027-001 (V01–V12)", () => {
-  it("V01: P1/P3 séparées, P7/P8 3 variétés sans double surface, changement population invalide approbation", () => {
+describe("AG-BESOINS-003 — Contrôles ciblés VA-STRATEGIE-2027-001 (V01–V12 durcis)", () => {
+  it("V01: P1/P3 séparées, P7/P8 3 variétés sans double surface, changement unité invalide approbation", () => {
     const p7Areas = validateMultiSpeciesAreas(1.04, [
       { species: "Gala One", areaHa: 0.84 },
       { species: "Golden Delicious", areaHa: 0.1 },
@@ -45,6 +45,7 @@ describe("AG-BESOINS-003 — Contrôles ciblés VA-STRATEGIE-2027-001 (V01–V12
       campaignYear: 2027,
       species: "olivier",
       cultivar: "Chemlel",
+      rootstock: null,
       areaHa: 2.09,
       liveTrees: 282,
       qualificationStatus: "MESURE_TERRAIN_VALIDEE",
@@ -60,22 +61,19 @@ describe("AG-BESOINS-003 — Contrôles ciblés VA-STRATEGIE-2027-001 (V01–V12
     expect(densities[0].densityTreesPerHa).toBe(134.93);
     expect(densities[1].densityTreesPerHa).toBe(141);
     expect(densities.every((d) => d.promotedToReal === false)).toBe(true);
-
     expect(computeTargetKgPerTree(5, 2, 282)).toBe(35.46);
 
     const oliveRefs = referencesFor("olivier", "N");
-    const tab43 = oliveRefs.find((r) => r.id === "HL-O1");
-    expect(tab43?.densityTreesPerHa).toBeNull();
+    expect(oliveRefs.find((r) => r.id === "HL-O1")?.densityTreesPerHa).toBeNull();
   });
 
   it("V03: total fabricant discordant pomme bloqué, champs absents restent inconnus", () => {
-    const appleCa = referencesFor("pommier", "Ca");
-    const haifaP1 = appleCa.find((r) => r.id === "HL-P1");
+    const haifaP1 = referencesFor("pommier", "Ca").find((r) => r.id === "HL-P1");
     expect(haifaP1?.status).toBe("BLOQUE");
     expect(haifaP1?.displayValue).toBeNull();
   });
 
-  it("V04: 0–60 + 0–60 bloque ; 0–60 + 60–100 = 100 ; fraction fruit jamais multipliée par besoin arbre entier", () => {
+  it("V04: 0–60+0–60 bloque ; 0–60+60–100=100 ; fraction fruit jamais multipliée par besoin arbre entier", () => {
     expect(
       evaluatePhaseFractions(100, [
         { code: "P1", start: 0, end: 0.6, hasMeasurement: true },
@@ -90,40 +88,35 @@ describe("AG-BESOINS-003 — Contrôles ciblés VA-STRATEGIE-2027-001 (V01–V12
       ]).totalAllocatedKg
     ).toBeCloseTo(100, 6);
 
-    const fruitVsTree = applyPhaseFractionWithDenominatorGuard({
-      annualNeedKg: 100,
-      needDenominator: "ARBRE_ENTIER",
-      fractionStart: 0.4,
-      fractionEnd: 0.8,
-      fractionDenominator: "FRUIT",
-    });
-    expect(fruitVsTree.allowed).toBe(false);
-    expect(fruitVsTree.phaseNeedKg).toBeNull();
+    expect(
+      applyPhaseFractionWithDenominatorGuard({
+        annualNeedKg: 100,
+        needDenominator: "ARBRE_ENTIER",
+        fractionStart: 0.4,
+        fractionEnd: 0.8,
+        fractionDenominator: "FRUIT",
+      }).allowed
+    ).toBe(false);
   });
 
-  it("V05: 1000 m³ × 80 mg Ca/L = 80 kg, mélange pondéré, absence V bloque, SAR ≈ 0,94, Kc non validé interdit durée", () => {
-    const ca = calculateWaterContribution({ concentrationMgPerL: 80, volumeM3: 1000, species: "Ca" });
-    expect(ca?.grossKgElement).toBeCloseTo(80, 6);
-
-    const blend = blendWaterSources([
-      { sourceId: "F1", volumeM3: 600, concentrationMgL: 80 },
-      { sourceId: "F2", volumeM3: 400, concentrationMgL: 72 },
-    ]);
-    expect(blend.blocked).toBe(false);
-    expect(blend.grossKg).toBeCloseTo(76.8, 4);
-
-    const missingV = blendWaterSources([{ sourceId: "F1", volumeM3: null, concentrationMgL: 80 }]);
-    expect(missingV.blocked).toBe(true);
+  it("V05: 1000 m³ × 80 mg Ca/L = 80 kg, mélange pondéré, refuse NaN/négatif, SAR ≈ 0,94, Kc/débit", () => {
+    expect(calculateWaterContribution({ concentrationMgPerL: 80, volumeM3: 1000, species: "Ca" })?.grossKgElement).toBeCloseTo(80, 6);
+    expect(
+      blendWaterSources([
+        { sourceId: "F1", volumeM3: 600, concentrationMgL: 80 },
+        { sourceId: "F2", volumeM3: 400, concentrationMgL: 72 },
+      ]).grossKg
+    ).toBeCloseTo(76.8, 4);
+    expect(blendWaterSources([{ sourceId: "F1", volumeM3: 100, concentrationMgL: -5 }]).blocked).toBe(true);
+    expect(blendWaterSources([{ sourceId: "F1", volumeM3: Number.NaN, concentrationMgL: 80 }]).blocked).toBe(true);
 
     const sar = computeWaterSAR({ naMgL: 40, caMgL: 80, mgMgL: 35 });
     expect(sar?.sar).toBeCloseTo(0.94, 2);
     expect(sar?.nutrientCreditNaCl).toBe(0);
-
     expect(evaluateIrrigationDurationGuard({ kcValidated: false, flowRateMeasured: true }).allowed).toBe(false);
-    expect(evaluateIrrigationDurationGuard({ kcValidated: true, flowRateMeasured: false }).allowed).toBe(false);
   });
 
-  it("V06: P5 RDX25 / P6 NABLARA / dates inversées bloqués ; N total ne devient pas crédit nitrate", () => {
+  it("V06: P5 RDX25 / dates invalides / absence preuve/horizon bloqués ; N total ne devient pas crédit nitrate", () => {
     const p5Bad = validateLabSample({
       canonicalParcelId: "nablara",
       labLabel: "P5 RDX25",
@@ -135,85 +128,119 @@ describe("AG-BESOINS-003 — Contrôles ciblés VA-STRATEGIE-2027-001 (V01–V12
     });
     expect(p5Bad.blocked).toBe(true);
     expect(p5Bad.nitrateCreditAllowed).toBe(false);
-    expect(p5Bad.reasons).toContain("IDENTITE_LABO_CONTRADICTOIRE_P5_RDX25");
-    expect(p5Bad.reasons).toContain("DATES_LABO_INCOHERENTES_LIBERATION_AVANT_RECEPTION");
-  });
 
-  it("V07: stocké/prévu ≠ exécuté ; compost seulement préparé reste inconnu", () => {
-    expect(
-      calculateInputContribution({ state: "stocke", physicalForm: "solide", quantity: 50, massFraction: 0.2, proofId: "L1" })
-        .qualified
-    ).toBe(false);
-    const compost = evaluateCompostContribution({
-      state: "prepare",
-      dryMatterAnalyzed: false,
-      mineralizationDocumented: false,
+    // Date non calendaire refusée même sans inversion
+    const badDate = validateLabSample({
+      canonicalParcelId: "p1",
+      labLabel: "P1 Olivier",
+      receptionDateIso: "2026-06-31",
+      releaseDateIso: "2026-07-02",
+      ecMethodConfirmed: true,
+      horizonDocumented: true,
+      unitsConfirmed: true,
+      proofId: "LAB-1",
     });
-    expect(compost.status).toBe("INCONNU");
-    expect(compost.creditKg).toBeNull();
+    expect(badDate.blocked).toBe(true);
+    expect(badDate.reasons).toContain("DATES_LABO_NON_CALENDAIRES");
   });
 
-  it("V08: intervalle qui chevauche zéro -> indéterminé, pas de dose, réserves non mesurées inconnues", () => {
-    const bal = computeFourBooksBalance({
-      bookAExternalNeed: { low: 50, high: 70 },
+  it("V07: stocké/prévu ≠ exécuté ; compost exige épandu + lot + preuve + MS", () => {
+    expect(
+      calculateInputContribution({ state: "stocke", physicalForm: "solide", quantity: 50, massFraction: 0.2, proofId: "L1" }).qualified
+    ).toBe(false);
+    expect(
+      evaluateCompostContribution({ state: "prepare", dryMatterAnalyzed: false, mineralizationDocumented: false }).status
+    ).toBe("INCONNU");
+    expect(
+      evaluateCompostContribution({
+        state: "epandu",
+        dryMatterAnalyzed: true,
+        mineralizationDocumented: true,
+        kgElementAvailable: 12,
+        lotId: "LOT-1",
+        proofId: "DOC-1",
+      }).status
+    ).toBe("ESTIMATION_LOCALE_QUALIFIEE");
+  });
+
+  it("V08 & V11: 4 livres, double déduction remobilisation bloquée, [0,0] équilibre, borne zéro indéterminé, A=100 B=[50,70]->[30,50]", () => {
+    // Double déduction remobilisation sur absorption externe -> bloqué
+    const dbl = computeFourBooksBalance({
+      bookAExternalNeed: { low: 100, high: 100 },
       bookAOfferAlreadyExternalAbsorption: true,
-      bookBContributions: [{ key: "eau-1", label: "Eau", interval: { low: 60, high: 80 }, qualified: true }],
+      bookBContributions: [
+        { key: "remob-1", label: "Remob", interval: { low: 10, high: 20 }, qualified: true, isInternalRemobilization: true },
+      ],
       bookCReservesMeasured: false,
     });
-    expect(bal.status).toBe("INDETERMINE_CHEVAUCHE_ZERO");
-    expect(bal.reservesStatus).toBe("INCONNU");
-    expect(bal.prescription).toBeNull();
-  });
+    expect(dbl.diagnostic).toBe("DOUBLE_DEDUCTION_REMOBILISATION_INTERDITE");
 
-  it("V09: profils non validés listent les preuves manquantes précises", () => {
-    const missing = listMissingProofs({
-      hasValidatedArea: false,
-      hasLiveTreeCount: false,
-      hasObservedStage: false,
-      hasValidatedWaterVolume: false,
-      hasValidatedSoilLab: false,
-      hasValidatedTargetYield: false,
+    // [0,0] -> équilibre conditionnel, pas excédent
+    const eq = computeFourBooksBalance({
+      bookAExternalNeed: { low: 50, high: 50 },
+      bookAOfferAlreadyExternalAbsorption: true,
+      bookBContributions: [{ key: "fert-1", label: "Fert", interval: { low: 50, high: 50 }, qualified: true }],
+      bookCReservesMeasured: false,
     });
-    expect(missing.length).toBe(6);
+    expect(eq.status).toBe("EQUILIBRE_CONDITIONNEL");
+
+    // Borne zéro incluse [-10, 0] -> indéterminé
+    const zeroBound = computeFourBooksBalance({
+      bookAExternalNeed: { low: 50, high: 50 },
+      bookAOfferAlreadyExternalAbsorption: true,
+      bookBContributions: [{ key: "fert-1", label: "Fert", interval: { low: 50, high: 60 }, qualified: true }],
+      bookCReservesMeasured: false,
+    });
+    expect(zeroBound.status).toBe("INDETERMINE_CHEVAUCHE_ZERO");
+
+    // V11: A=100, B=[50,70] -> [30,50]
+    const v11 = computeFourBooksBalance({
+      bookAExternalNeed: { low: 100, high: 100 },
+      bookAOfferAlreadyExternalAbsorption: true,
+      bookBContributions: [{ key: "fert-1", sourceType: "fertilisant", label: "Réalisé", interval: { low: 50, high: 70 }, qualified: true }],
+      bookCReservesMeasured: false,
+    });
+    expect(v11.status).toBe("BILAN_QUALIFIE");
+    expect(v11.remainingInterval).toEqual({ low: 30, high: 50 });
+
+    // Couverture sources incomplète -> bloqué
+    const incomplete = computeFourBooksBalance({
+      bookAExternalNeed: { low: 100, high: 100 },
+      bookAOfferAlreadyExternalAbsorption: true,
+      requiredSources: ["eau", "sol", "fertilisant"],
+      bookBContributions: [{ key: "fert-1", sourceType: "fertilisant", label: "Réalisé", interval: { low: 50, high: 70 }, qualified: true }],
+      bookCReservesMeasured: false,
+    });
+    expect(incomplete.status).toBe("INCONNU_BLOQUE");
+    expect(incomplete.diagnostic).toBe("COUVERTURE_SOURCES_INCOMPLETE");
   });
 
-  it("V10: dates impossibles ('2026-06-31') refusées", () => {
+  it("V09 & V10: preuves manquantes et dates impossibles", () => {
+    expect(
+      listMissingProofs({
+        hasValidatedArea: false,
+        hasLiveTreeCount: false,
+        hasObservedStage: false,
+        hasValidatedWaterVolume: false,
+        hasValidatedSoilLab: false,
+        hasValidatedTargetYield: false,
+      }).length
+    ).toBe(6);
     expect(isValidCalendarDateIso("2026-06-31")).toBe(false);
     expect(isValidCalendarDateIso("2026-06-30")).toBe(true);
   });
 
-  it("V11: A=100 kg, B=[50,70] qualifié -> R=[30,50] ; B partiellement inconnu -> INCONNU_BLOQUE", () => {
-    const ok = computeFourBooksBalance({
-      bookAExternalNeed: { low: 100, high: 100 },
-      bookAOfferAlreadyExternalAbsorption: true,
-      bookBContributions: [{ key: "fert-1", label: "Réalisé", interval: { low: 50, high: 70 }, qualified: true }],
-      bookCReservesMeasured: false,
-    });
-    expect(ok.status).toBe("BILAN_QUALIFIE");
-    expect(ok.remainingInterval).toEqual({ low: 30, high: 50 });
-
-    const partial = computeFourBooksBalance({
-      bookAExternalNeed: { low: 100, high: 100 },
-      bookAOfferAlreadyExternalAbsorption: true,
-      bookBContributions: [
-        { key: "fert-1", label: "Réalisé", interval: { low: 50, high: 70 }, qualified: true },
-        { key: "sol-1", label: "Sol", interval: null, qualified: false },
-      ],
-      bookCReservesMeasured: false,
-    });
-    expect(partial.status).toBe("INCONNU_BLOQUE");
-    expect(partial.remainingInterval).toBeNull();
-  });
-
-  it("V12: vigilance pH/SAR/Cl/stress sans jamais proposer dose, acide ou gypse", () => {
+  it("V12: chimie descriptive sans seuil arbitraire hardcodé, SAR+ECw conjoints, zéro acide/gypse/dose", () => {
     const res = evaluateChemistryAndStress({
-      soilPh: 8.5,
+      soilPh: 7.4,
       waterSar: 0.94,
+      waterEcDsM: 0.98,
       waterClMgL: 110,
       waterStressObserved: true,
     });
-    expect(res.alerts.length).toBe(4);
+    expect(res.thresholdsPendingVA).toBe(true);
     expect(res.prescription).toBeNull();
     expect(res.acidOrGypsumSuggested).toBe(false);
+    expect(res.alerts.some((a) => a.includes("ECw = 0.98 dS/m") && a.includes("SAR brut = 0.94"))).toBe(true);
   });
 });

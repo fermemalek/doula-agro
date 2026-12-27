@@ -3,14 +3,25 @@ import type { Element, QualifiedNeedsData } from "./needs-view";
 
 /**
  * Persistance locale brouillon (non destructive) pour le profil parcellaire
- * et la qualification agronomique de l'onglet Besoins (AG-BESOINS-002).
- * Aucune écriture Supabase ni modification des parcelles réelles.
+ * et la qualification agronomique de l'onglet Besoins (AG-BESOINS-002 / 003).
+ * Compatible avec les anciens brouillons ; aucune écriture Supabase.
  */
+
+export type DraftRevisionEntry = {
+  version: number;
+  updatedAt: string;
+  summary: string;
+};
 
 export type ParcelNeedsDraft = {
   parcelId: string;
   campaignYear: number;
   updatedAt: string;
+  version?: number;
+  approvedVersion?: number | null;
+  sectorId?: string;
+  cultivar?: string;
+  rootstock?: string;
   validatedAreaHa: number | null;
   liveTreesCount: number | null;
   targetYieldTHa: number | null;
@@ -18,6 +29,26 @@ export type ParcelNeedsDraft = {
   contextNote: string;
   contextValidated: boolean;
   sourceRef: string;
+  // Étape 2 : Observation stade & stress
+  observedStageCode?: string;
+  observedStageDate?: string;
+  observedBbch?: string;
+  observedProofRef?: string;
+  waterStressObserved?: boolean;
+  // Étape 3 & 4 : Preuves eau & sol (brouillon local)
+  waterVolumeM3?: number | null;
+  waterCaMgL?: number | null;
+  waterMgMgL?: number | null;
+  waterNaMgL?: number | null;
+  waterClMgL?: number | null;
+  waterEcDsM?: number | null;
+  waterProofRef?: string;
+  soilPh?: number | null;
+  soilLabProofRef?: string;
+  soilMethodConfirmed?: boolean;
+  soilHorizonDocumented?: boolean;
+  // Étape 6 : Historique des révisions locales
+  revisionHistory?: DraftRevisionEntry[];
 };
 
 const DRAFT_PREFIX = "doula-needs-draft-v1:";
@@ -57,20 +88,21 @@ export function draftToQualifiedNeedsData(
   element: Element
 ): QualifiedNeedsData | undefined {
   if (!draft) return undefined;
-  const sourceId = draft.sourceRef.trim() || "BROUILLON_LOCAL";
+  const sourceId = draft.sourceRef.trim();
+  const hasRealQualification = Boolean(draft.contextValidated && sourceId);
   const annualVal = draft.annualNeedKgElementPerHa[element];
   return {
     parcelId: draft.parcelId,
     campaignYear: draft.campaignYear,
-    contextStatus: draft.contextValidated ? "VALIDE" : "A_VERIFIER",
-    contextSourceId: draft.contextValidated ? sourceId : undefined,
+    contextStatus: hasRealQualification ? "VALIDE" : "A_VERIFIER",
+    contextSourceId: hasRealQualification ? sourceId : undefined,
     targetYield:
       typeof draft.targetYieldTHa === "number" && Number.isFinite(draft.targetYieldTHa)
         ? {
             value: draft.targetYieldTHa,
             unit: "t/ha",
-            status: draft.contextValidated ? "VALIDE" : "A_VERIFIER",
-            sourceId,
+            status: hasRealQualification ? "VALIDE" : "A_VERIFIER",
+            sourceId: sourceId || "BROUILLON_SANS_PREUVE",
           }
         : undefined,
     annualNeeds:
@@ -81,8 +113,8 @@ export function draftToQualifiedNeedsData(
               basis: "ABSORPTION",
               value: annualVal,
               unit: "kg élément/ha",
-              status: draft.contextValidated ? "VALIDE" : "A_VERIFIER",
-              sourceId,
+              status: hasRealQualification ? "VALIDE" : "A_VERIFIER",
+              sourceId: sourceId || "BROUILLON_SANS_PREUVE",
               referenceId: `local-${draft.parcelId}-${draft.campaignYear}-${element}`,
             },
           ]

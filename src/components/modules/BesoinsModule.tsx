@@ -12,7 +12,18 @@ import {
   saveNeedsDraft,
   type ParcelNeedsDraft,
 } from "@/lib/needs-draft-store";
-import { listMissingProofs } from "@/lib/va-strategy-engine";
+import {
+  blendWaterSources,
+  computeCandidateDensities,
+  computeFourBooksBalance,
+  computeTargetKgPerTree,
+  computeWaterSAR,
+  evaluateChemistryAndStress,
+  invalidateApprovalOnUnitChange,
+  isValidCalendarDateIso,
+  listMissingProofs,
+  type UnitDecision,
+} from "@/lib/va-strategy-engine";
 
 type TargetTab = "info" | "plan" | "prevision" | "analyses" | "amendement" | "fertilisation" | "irrigation" | "pulverisation";
 type Props = { parcel: Parcel; canEdit: boolean; onNavigate: (tab:TargetTab)=>void };
@@ -39,12 +50,35 @@ export function BesoinsModule({parcel,canEdit,onNavigate}:Props) {
   const [element,setElement]=useState<Element>("K");
 
   const [draft,setDraft]=useState<ParcelNeedsDraft|null>(()=>loadNeedsDraft(parcel.id,new Date().getFullYear()));
+  // Étape 1 : Fiche parcelle & secteur
+  const [sectorInput,setSectorInput]=useState<string>("S1");
+  const [cultivarInput,setCultivarInput]=useState<string>("");
+  const [rootstockInput,setRootstockInput]=useState<string>("");
   const [areaInput,setAreaInput]=useState<string>("");
   const [treesInput,setTreesInput]=useState<string>("");
   const [yieldInput,setYieldInput]=useState<string>("");
   const [needInput,setNeedInput]=useState<string>("");
   const [sourceInput,setSourceInput]=useState<string>("");
   const [contextValidated,setContextValidated]=useState<boolean>(false);
+  // Étape 2 : Observation stade & stress
+  const [stageCodeInput,setStageCodeInput]=useState<string>("");
+  const [stageDateInput,setStageDateInput]=useState<string>("");
+  const [bbchInput,setBbchInput]=useState<string>("");
+  const [stageProofInput,setStageProofInput]=useState<string>("");
+  const [waterStressObserved,setWaterStressObserved]=useState<boolean>(false);
+  // Étape 3 & 4 : Preuves eau & sol
+  const [waterVolInput,setWaterVolInput]=useState<string>("");
+  const [waterCaInput,setWaterCaInput]=useState<string>("");
+  const [waterMgInput,setWaterMgInput]=useState<string>("");
+  const [waterNaInput,setWaterNaInput]=useState<string>("");
+  const [waterClInput,setWaterClInput]=useState<string>("");
+  const [waterEcInput,setWaterEcInput]=useState<string>("");
+  const [waterProofInput,setWaterProofInput]=useState<string>("");
+  const [soilPhInput,setSoilPhInput]=useState<string>("");
+  const [soilProofInput,setSoilProofInput]=useState<string>("");
+  const [soilMethodConfirmed,setSoilMethodConfirmed]=useState<boolean>(false);
+  const [soilHorizonDocumented,setSoilHorizonDocumented]=useState<boolean>(false);
+
   const [draftFeedback,setDraftFeedback]=useState<string|null>(null);
   const [exportFeedback,setExportFeedback]=useState<string|null>(null);
   const [showMissingProofs,setShowMissingProofs]=useState<boolean>(false);
@@ -52,6 +86,9 @@ export function BesoinsModule({parcel,canEdit,onNavigate}:Props) {
   useEffect(()=>{
     const loaded=loadNeedsDraft(parcel.id,year);
     setDraft(loaded);
+    setSectorInput(loaded?.sectorId??"S1");
+    setCultivarInput(loaded?.cultivar??"");
+    setRootstockInput(loaded?.rootstock??"");
     setAreaInput(loaded?.validatedAreaHa!=null?String(loaded.validatedAreaHa):"");
     setTreesInput(loaded?.liveTreesCount!=null?String(loaded.liveTreesCount):"");
     setYieldInput(loaded?.targetYieldTHa!=null?String(loaded.targetYieldTHa):"");
@@ -59,6 +96,22 @@ export function BesoinsModule({parcel,canEdit,onNavigate}:Props) {
     setNeedInput(elVal!=null?String(elVal):"");
     setSourceInput(loaded?.sourceRef??"");
     setContextValidated(Boolean(loaded?.contextValidated));
+    setStageCodeInput(loaded?.observedStageCode??"");
+    setStageDateInput(loaded?.observedStageDate??"");
+    setBbchInput(loaded?.observedBbch??"");
+    setStageProofInput(loaded?.observedProofRef??"");
+    setWaterStressObserved(Boolean(loaded?.waterStressObserved));
+    setWaterVolInput(loaded?.waterVolumeM3!=null?String(loaded.waterVolumeM3):"");
+    setWaterCaInput(loaded?.waterCaMgL!=null?String(loaded.waterCaMgL):"");
+    setWaterMgInput(loaded?.waterMgMgL!=null?String(loaded.waterMgMgL):"");
+    setWaterNaInput(loaded?.waterNaMgL!=null?String(loaded.waterNaMgL):"");
+    setWaterClInput(loaded?.waterClMgL!=null?String(loaded.waterClMgL):"");
+    setWaterEcInput(loaded?.waterEcDsM!=null?String(loaded.waterEcDsM):"");
+    setWaterProofInput(loaded?.waterProofRef??"");
+    setSoilPhInput(loaded?.soilPh!=null?String(loaded.soilPh):"");
+    setSoilProofInput(loaded?.soilLabProofRef??"");
+    setSoilMethodConfirmed(Boolean(loaded?.soilMethodConfirmed));
+    setSoilHorizonDocumented(Boolean(loaded?.soilHorizonDocumented));
     setDraftFeedback(null);
   },[parcel.id,year,element]);
 
@@ -70,21 +123,118 @@ export function BesoinsModule({parcel,canEdit,onNavigate}:Props) {
     ["Analyses sol","analyses",soil],["Analyses eau","analyses",waterLab],["Amendement","amendement",organic]
   ] as const;
 
-  const localDensity=draft?.validatedAreaHa&&draft.validatedAreaHa>0&&draft.liveTreesCount!=null
-    ? draft.liveTreesCount/draft.validatedAreaHa
-    : null;
+  // Calculs VA-STRATEGIE-2027-001 raccordés à l'écran
+  const candidateDensities=useMemo(()=>{
+    const trees=draft?.liveTreesCount??view.geometry.declaredTrees;
+    const areas=[draft?.validatedAreaHa,view.geometry.declaredArea,view.geometry.rectangleArea].filter((a):a is number=>typeof a==="number"&&a>0);
+    const uniqueAreas=Array.from(new Set(areas));
+    return typeof trees==="number"&&trees>0?computeCandidateDensities(trees,uniqueAreas):[];
+  },[draft?.liveTreesCount,draft?.validatedAreaHa,view.geometry.declaredTrees,view.geometry.declaredArea,view.geometry.rectangleArea]);
+
+  const targetKgPerTree=useMemo(()=>{
+    if(draft?.targetYieldTHa!=null&&draft?.validatedAreaHa!=null&&draft?.liveTreesCount!=null){
+      return computeTargetKgPerTree(draft.targetYieldTHa,draft.validatedAreaHa,draft.liveTreesCount);
+    }
+    return null;
+  },[draft?.targetYieldTHa,draft?.validatedAreaHa,draft?.liveTreesCount]);
+
   const totalParcelNeedKg=view.annualNeed!=null&&draft?.validatedAreaHa!=null
     ? view.annualNeed*draft.validatedAreaHa
     : null;
 
+  const waterSar=useMemo(()=>{
+    if(draft?.waterNaMgL!=null&&draft?.waterCaMgL!=null&&draft?.waterMgMgL!=null){
+      return computeWaterSAR({naMgL:draft.waterNaMgL,caMgL:draft.waterCaMgL,mgMgL:draft.waterMgMgL});
+    }
+    return null;
+  },[draft?.waterNaMgL,draft?.waterCaMgL,draft?.waterMgMgL]);
+
+  const waterBlendCa=useMemo(()=>{
+    if(draft?.waterVolumeM3!=null&&draft?.waterCaMgL!=null){
+      return blendWaterSources([{sourceId:draft.waterProofRef||"EAU-LOCALE",volumeM3:draft.waterVolumeM3,concentrationMgL:draft.waterCaMgL}]);
+    }
+    return null;
+  },[draft?.waterVolumeM3,draft?.waterCaMgL,draft?.waterProofRef]);
+
+  const chemistryCheck=useMemo(()=>evaluateChemistryAndStress({
+    soilPh:draft?.soilPh??null,
+    waterSar:waterSar?.sar??null,
+    waterEcDsM:draft?.waterEcDsM??null,
+    waterClMgL:draft?.waterClMgL??null,
+    waterNaMgL:draft?.waterNaMgL??null,
+    waterStressObserved:Boolean(draft?.waterStressObserved),
+  }),[draft?.soilPh,waterSar?.sar,draft?.waterEcDsM,draft?.waterClMgL,draft?.waterNaMgL,draft?.waterStressObserved]);
+
+  const hasValidObservedStage=Boolean(
+    draft?.observedStageCode?.trim()&&
+    draft?.observedStageDate&&
+    isValidCalendarDateIso(draft.observedStageDate)&&
+    draft?.observedProofRef?.trim()
+  );
+  const hasValidatedWaterVolume=Boolean(
+    draft?.waterVolumeM3!=null&&draft.waterVolumeM3>0&&draft?.waterProofRef?.trim()
+  );
+  const hasValidatedSoilLab=Boolean(
+    draft?.soilLabProofRef?.trim()&&draft?.soilMethodConfirmed&&draft?.soilHorizonDocumented
+  );
+
+  const missingProofs=useMemo(()=>listMissingProofs({
+    hasValidatedArea:draft?.validatedAreaHa!=null&&Boolean(draft?.contextValidated)&&Boolean(draft?.sourceRef?.trim()),
+    hasLiveTreeCount:draft?.liveTreesCount!=null&&Boolean(draft?.contextValidated)&&Boolean(draft?.sourceRef?.trim()),
+    hasObservedStage:hasValidObservedStage||view.rows.some(r=>r.observedDates!==null),
+    hasValidatedWaterVolume,
+    hasValidatedSoilLab,
+    hasValidatedTargetYield:view.targetYield!==null,
+  }),[draft,hasValidObservedStage,hasValidatedWaterVolume,hasValidatedSoilLab,view.rows,view.targetYield]);
+
+  const fourBooks=useMemo(()=>computeFourBooksBalance({
+    bookAExternalNeed:view.annualNeed!=null?{low:view.annualNeed,high:view.annualNeed}:null,
+    bookAOfferAlreadyExternalAbsorption:true,
+    requiredSources:["eau","sol","fertilisant"],
+    bookBContributions:[],
+    bookCReservesMeasured:false,
+  }),[view.annualNeed]);
+
   const onSaveDraft=()=>{
     if(!canEdit)return;
+    const trimmedDate=stageDateInput.trim();
+    if(trimmedDate&&!isValidCalendarDateIso(trimmedDate)){
+      setDraftFeedback("Date d'observation phénologique invalide (format ISO AAAA-MM-JJ requis, dates impossibles refusées).");
+      return;
+    }
+    const nextArea=parseNullableNumber(areaInput);
+    const nextTrees=parseNullableNumber(treesInput);
+    let invalidatedNote="";
+    let nextApprovedVersion=draft?.approvedVersion??null;
+    if(draft&&draft.validatedAreaHa!=null&&draft.liveTreesCount!=null&&nextArea!=null&&nextTrees!=null&&(parcel.type==="olivier"||parcel.type==="pommier"||parcel.type==="nectarine")){
+      const prevUnit:UnitDecision={
+        parcelId:parcel.id,sectorId:draft.sectorId||"S1",campaignYear:year,species:parcel.type,
+        cultivar:draft.cultivar||"",rootstock:draft.rootstock||null,areaHa:draft.validatedAreaHa,liveTrees:draft.liveTreesCount,
+        qualificationStatus:"ESTIMATION_LOCALE_QUALIFIEE",approvedVersion:draft.approvedVersion??1,
+      };
+      const nextUnit:UnitDecision={
+        ...prevUnit,sectorId:sectorInput.trim()||"S1",cultivar:cultivarInput.trim(),rootstock:rootstockInput.trim()||null,
+        areaHa:nextArea,liveTrees:nextTrees,
+      };
+      const inv=invalidateApprovalOnUnitChange(prevUnit,nextUnit);
+      if(inv.invalidated){
+        nextApprovedVersion=null;
+        invalidatedNote=" Approbation précédente invalidée suite au changement d'unité.";
+      }
+    }
+    const nextVersion=(draft?.version??0)+1;
+    const nowIso=new Date().toISOString();
     const next:ParcelNeedsDraft={
       parcelId:parcel.id,
       campaignYear:year,
-      updatedAt:new Date().toISOString(),
-      validatedAreaHa:parseNullableNumber(areaInput),
-      liveTreesCount:parseNullableNumber(treesInput),
+      updatedAt:nowIso,
+      version:nextVersion,
+      approvedVersion:nextApprovedVersion,
+      sectorId:sectorInput.trim()||"S1",
+      cultivar:cultivarInput.trim(),
+      rootstock:rootstockInput.trim(),
+      validatedAreaHa:nextArea,
+      liveTreesCount:nextTrees,
       targetYieldTHa:parseNullableNumber(yieldInput),
       annualNeedKgElementPerHa:{
         ...(draft?.annualNeedKgElementPerHa??{}),
@@ -93,10 +243,30 @@ export function BesoinsModule({parcel,canEdit,onNavigate}:Props) {
       contextNote:"",
       contextValidated,
       sourceRef:sourceInput.trim(),
+      observedStageCode:stageCodeInput.trim(),
+      observedStageDate:trimmedDate,
+      observedBbch:bbchInput.trim(),
+      observedProofRef:stageProofInput.trim(),
+      waterStressObserved,
+      waterVolumeM3:parseNullableNumber(waterVolInput),
+      waterCaMgL:parseNullableNumber(waterCaInput),
+      waterMgMgL:parseNullableNumber(waterMgInput),
+      waterNaMgL:parseNullableNumber(waterNaInput),
+      waterClMgL:parseNullableNumber(waterClInput),
+      waterEcDsM:parseNullableNumber(waterEcInput),
+      waterProofRef:waterProofInput.trim(),
+      soilPh:parseNullableNumber(soilPhInput),
+      soilLabProofRef:soilProofInput.trim(),
+      soilMethodConfirmed,
+      soilHorizonDocumented,
+      revisionHistory:[
+        ...(draft?.revisionHistory??[]).slice(-9),
+        {version:nextVersion,updatedAt:nowIso,summary:`Secteur ${sectorInput.trim()||"S1"} · ${element} · ${missingProofs.length} preuve(s) manquante(s)`},
+      ],
     };
     saveNeedsDraft(next);
     setDraft(next);
-    setDraftFeedback("Brouillon local enregistré sur cet appareil (aucune écriture Supabase).");
+    setDraftFeedback(`Brouillon local v${nextVersion} enregistré sur cet appareil (aucune écriture Supabase).${invalidatedNote}`);
   };
 
   const onExportOffline=async()=>{
@@ -111,7 +281,11 @@ export function BesoinsModule({parcel,canEdit,onNavigate}:Props) {
         status:view.status,
         annualNeedKgPerHa:view.annualNeed,
         totalParcelNeedKg,
-        localDensityTreesPerHa:localDensity,
+        targetKgPerTree,
+        candidateDensities,
+        waterSar:waterSar?.sar??null,
+        fourBooksStatus:fourBooks.status,
+        missingProofsCount:missingProofs.length,
         reasons:view.reasons,
       },
     });
@@ -132,12 +306,12 @@ export function BesoinsModule({parcel,canEdit,onNavigate}:Props) {
   return <div className="space-y-4" dir={isAr?"rtl":"ltr"}>
     <div className="rounded-xl border bg-card p-4">
       <div className="flex items-center justify-between gap-2 flex-wrap">
-        <h2 className="text-base font-semibold">{isAr?"الاحتياجات الغذائية":"Besoins et bilan agronomique"}</h2>
+        <h2 className="text-base font-semibold">{isAr?"الاحتياجات الغذائية":"Besoins et bilan agronomique (VA-STRATEGIE-2027-001)"}</h2>
         <span className="rounded-full bg-amber-100 px-3 py-1 text-xs font-semibold text-amber-800">
           {view.eligible ? (view.status==="BILAN_CONDITIONNEL_A_VALIDER"?"Bilan conditionnel":"Provisoire • à compléter") : (isAr?"غير قابل للتطبيق":"Non applicable")}
         </span>
       </div>
-      <p className="mt-2 text-xs text-muted-foreground">Aucune prescription ni application automatique d’engrais. Les données de la parcelle restent inchangées.</p>
+      <p className="mt-2 text-xs text-muted-foreground">Unité de décision : parcelle × secteur × espèce/cultivar/porte-greffe × campagne × phase × élément. Aucune prescription ni application automatique d’engrais.</p>
       <div className="mt-3 grid grid-cols-2 gap-3">
         <label className="text-xs">Campagne <select aria-label="Campagne" value={year} onChange={e=>setYear(Number(e.target.value))} className="mt-1 w-full rounded border bg-background p-2 text-sm">{Array.from({length:7},(_,i)=>new Date().getFullYear()-3+i).map(y=><option key={y} value={y}>{y}</option>)}</select></label>
         <label className="text-xs">Élément <select aria-label="Élément" value={element} onChange={e=>setElement(e.target.value as Element)} className="mt-1 w-full rounded border bg-background p-2 text-sm">{ELEMENTS.map(e=><option key={e} value={e}>{e}</option>)}</select></label>
@@ -150,62 +324,97 @@ export function BesoinsModule({parcel,canEdit,onNavigate}:Props) {
         <div className="rounded-xl border bg-card p-3">
           <p className="text-xs text-muted-foreground">Rendement cible VALIDÉ (t/ha)</p>
           <p className="font-semibold">{text(view.targetYield)}</p>
-          <button onClick={()=>onNavigate("prevision")} className="mt-2 text-xs underline">Ouvrir Prévision</button>
+          <p className="text-xs text-muted-foreground">Objectif kg/arbre : {targetKgPerTree!=null?`${text(targetKgPerTree)} kg/arbre`:"À compléter"}</p>
+          <button onClick={()=>onNavigate("prevision")} className="mt-1 text-xs underline">Ouvrir Prévision</button>
         </div>
         <div className="rounded-xl border bg-card p-3">
           <p className="text-xs text-muted-foreground">Besoin annuel {element} (kg élément/ha)</p>
           <p className="font-semibold">{text(view.annualNeed)}</p>
-          <p className="text-xs text-muted-foreground">Total parcelle : {totalParcelNeedKg!=null?`${text(totalParcelNeedKg)} kg`:"À compléter"}</p>
+          <p className="text-xs text-muted-foreground">Total secteur : {totalParcelNeedKg!=null?`${text(totalParcelNeedKg)} kg`:"À compléter"}</p>
         </div>
       </div>
 
-      <div className="rounded-xl border bg-card p-4 space-y-2">
-        <h3 className="font-semibold text-sm">Profil réel et brouillon local qualifiable</h3>
-        <p className="text-xs">Surface déclarée : {text(view.geometry.declaredArea)} ha ; rectangle théorique : {text(view.geometry.rectangleArea)} ha.</p>
-        <p className="text-xs">Arbres déclarés : {text(view.geometry.declaredTrees)} ; positions théoriques : {text(view.geometry.theoreticalPositions)} ; densité locale brouillon : {localDensity!=null?`${text(localDensity)} arbres/ha`:"À confirmer"}.</p>
+      {/* Étapes 1 à 4 : Profil, Stade/Stress, Eau/Sol en brouillon local */}
+      <div className="rounded-xl border bg-card p-4 space-y-3">
+        <h3 className="font-semibold text-sm">1–4. Parcours ingénieur (brouillon local qualifiable · v{draft?.version??0})</h3>
+        <p className="text-xs">Surface déclarée : {text(view.geometry.declaredArea)} ha ; rectangle théorique : {text(view.geometry.rectangleArea)} ha ; arbres déclarés : {text(view.geometry.declaredTrees)}.</p>
+        {candidateDensities.length>0&&(
+          <p className="text-xs text-muted-foreground">
+            Densités candidates (non promues en réel) : {candidateDensities.map(d=>`${d.densityTreesPerHa} arbres/ha (${d.areaHa} ha)`).join(" · ")}.
+          </p>
+        )}
         {parcel.type==="olivier"&&<p className="text-xs text-muted-foreground">Plantation irrégulière : les grilles ne représentent pas le comptage réel. Relever sur le terrain.</p>}
+
         {canEdit ? (
-          <div className="mt-2 grid grid-cols-2 gap-2 text-xs">
-            <label>Surface validée (ha)<input value={areaInput} onChange={e=>setAreaInput(e.target.value)} placeholder="ex. 2" className="mt-1 w-full rounded border bg-background p-1.5" /></label>
-            <label>Arbres vivants<input value={treesInput} onChange={e=>setTreesInput(e.target.value)} placeholder="ex. 282" className="mt-1 w-full rounded border bg-background p-1.5" /></label>
-            <label>Rendement cible (t/ha)<input value={yieldInput} onChange={e=>setYieldInput(e.target.value)} placeholder="ex. 5" className="mt-1 w-full rounded border bg-background p-1.5" /></label>
-            <label>Besoin brut {element} (kg/ha)<input value={needInput} onChange={e=>setNeedInput(e.target.value)} placeholder="ex. 100" className="mt-1 w-full rounded border bg-background p-1.5" /></label>
-            <label className="col-span-2">Source / référence locale<input value={sourceInput} onChange={e=>setSourceInput(e.target.value)} placeholder="ex. Relevé ingénieur 2026" className="mt-1 w-full rounded border bg-background p-1.5" /></label>
-            <label className="col-span-2 flex items-center gap-2"><input type="checkbox" checked={contextValidated} onChange={e=>setContextValidated(e.target.checked)} />Contexte et densité qualifiés localement</label>
+          <div className="grid grid-cols-2 gap-2 text-xs">
+            <label>Secteur homogène<input aria-label="Secteur homogène" value={sectorInput} onChange={e=>setSectorInput(e.target.value)} placeholder="ex. S1" className="mt-1 w-full rounded border bg-background p-1.5" /></label>
+            <label>Cultivar / variété<input aria-label="Cultivar" value={cultivarInput} onChange={e=>setCultivarInput(e.target.value)} placeholder="ex. Chemlel" className="mt-1 w-full rounded border bg-background p-1.5" /></label>
+            <label>Porte-greffe<input aria-label="Porte-greffe" value={rootstockInput} onChange={e=>setRootstockInput(e.target.value)} placeholder="ex. GF677 / M9" className="mt-1 w-full rounded border bg-background p-1.5" /></label>
+            <label>Surface validée (ha)<input aria-label="Surface validée" value={areaInput} onChange={e=>setAreaInput(e.target.value)} placeholder="ex. 2" className="mt-1 w-full rounded border bg-background p-1.5" /></label>
+            <label>Arbres vivants<input aria-label="Arbres vivants" value={treesInput} onChange={e=>setTreesInput(e.target.value)} placeholder="ex. 282" className="mt-1 w-full rounded border bg-background p-1.5" /></label>
+            <label>Rendement cible (t/ha)<input aria-label="Rendement cible" value={yieldInput} onChange={e=>setYieldInput(e.target.value)} placeholder="ex. 5" className="mt-1 w-full rounded border bg-background p-1.5" /></label>
+            <label>Besoin brut {element} (kg/ha)<input aria-label="Besoin brut" value={needInput} onChange={e=>setNeedInput(e.target.value)} placeholder="ex. 100" className="mt-1 w-full rounded border bg-background p-1.5" /></label>
+            <label>Référence / preuve unité<input aria-label="Preuve unité" value={sourceInput} onChange={e=>setSourceInput(e.target.value)} placeholder="ex. RELEVE-2027" className="mt-1 w-full rounded border bg-background p-1.5" /></label>
+            <label className="col-span-2 flex items-center gap-2"><input type="checkbox" checked={contextValidated} onChange={e=>setContextValidated(e.target.checked)} />Unité et source qualifiées (une preuve écrite reste obligatoire)</label>
+
+            <p className="col-span-2 font-semibold pt-2 border-t">2. Observation phénologique &amp; stress</p>
+            <label>Phase observée<input aria-label="Phase observée" value={stageCodeInput} onChange={e=>setStageCodeInput(e.target.value)} placeholder="ex. OL-02" className="mt-1 w-full rounded border bg-background p-1.5" /></label>
+            <label>Date observation (ISO)<input aria-label="Date observation" value={stageDateInput} onChange={e=>setStageDateInput(e.target.value)} placeholder="AAAA-MM-JJ" className="mt-1 w-full rounded border bg-background p-1.5" /></label>
+            <label>Code BBCH (libre, en attente VA)<input aria-label="Code BBCH" value={bbchInput} onChange={e=>setBbchInput(e.target.value)} placeholder="ex. BBCH 55" className="mt-1 w-full rounded border bg-background p-1.5" /></label>
+            <label>Preuve observation<input aria-label="Preuve observation" value={stageProofInput} onChange={e=>setStageProofInput(e.target.value)} placeholder="ex. PHOTO-2027-02" className="mt-1 w-full rounded border bg-background p-1.5" /></label>
+            <label className="col-span-2 flex items-center gap-2"><input type="checkbox" checked={waterStressObserved} onChange={e=>setWaterStressObserved(e.target.checked)} />Stress hydrique observé (irrigation d'abord)</label>
+
+            <p className="col-span-2 font-semibold pt-2 border-t">3–4. Preuves eau &amp; sol (lecture descriptive, sans prescription)</p>
+            <label>Volume eau réel (m³)<input aria-label="Volume eau" value={waterVolInput} onChange={e=>setWaterVolInput(e.target.value)} placeholder="ex. 1000" className="mt-1 w-full rounded border bg-background p-1.5" /></label>
+            <label>Réf. analyse eau<input aria-label="Preuve eau" value={waterProofInput} onChange={e=>setWaterProofInput(e.target.value)} placeholder="ex. LAB-EAU-F1" className="mt-1 w-full rounded border bg-background p-1.5" /></label>
+            <label>Ca eau (mg/L)<input aria-label="Ca eau" value={waterCaInput} onChange={e=>setWaterCaInput(e.target.value)} placeholder="ex. 80" className="mt-1 w-full rounded border bg-background p-1.5" /></label>
+            <label>Mg eau (mg/L)<input aria-label="Mg eau" value={waterMgInput} onChange={e=>setWaterMgInput(e.target.value)} placeholder="ex. 35" className="mt-1 w-full rounded border bg-background p-1.5" /></label>
+            <label>Na eau (mg/L)<input aria-label="Na eau" value={waterNaInput} onChange={e=>setWaterNaInput(e.target.value)} placeholder="ex. 40" className="mt-1 w-full rounded border bg-background p-1.5" /></label>
+            <label>Cl eau (mg/L)<input aria-label="Cl eau" value={waterClInput} onChange={e=>setWaterClInput(e.target.value)} placeholder="ex. 110" className="mt-1 w-full rounded border bg-background p-1.5" /></label>
+            <label>ECw eau (dS/m)<input aria-label="ECw eau" value={waterEcInput} onChange={e=>setWaterEcInput(e.target.value)} placeholder="ex. 0.98" className="mt-1 w-full rounded border bg-background p-1.5" /></label>
+            <label>pH sol (informatif)<input aria-label="pH sol" value={soilPhInput} onChange={e=>setSoilPhInput(e.target.value)} placeholder="ex. 8.3" className="mt-1 w-full rounded border bg-background p-1.5" /></label>
+            <label className="col-span-2">Réf. analyse sol<input aria-label="Preuve sol" value={soilProofInput} onChange={e=>setSoilProofInput(e.target.value)} placeholder="ex. LAB-SOL-2027" className="mt-1 w-full rounded border bg-background p-1.5" /></label>
+            <label className="flex items-center gap-2"><input type="checkbox" checked={soilMethodConfirmed} onChange={e=>setSoilMethodConfirmed(e.target.checked)} />Méthode labo confirmée</label>
+            <label className="flex items-center gap-2"><input type="checkbox" checked={soilHorizonDocumented} onChange={e=>setSoilHorizonDocumented(e.target.checked)} />Horizon documenté</label>
+
             <button type="button" onClick={onSaveDraft} className="col-span-2 rounded border bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground">Enregistrer le brouillon local</button>
             {draftFeedback&&<p className="col-span-2 text-emerald-700">{draftFeedback}</p>}
           </div>
         ) : (
-          <p className="text-xs text-muted-foreground">Consultation en lecture seule (rôle non autorisé à qualifier le brouillon local).</p>
+          <p className="text-xs text-muted-foreground">Consultation en lecture seule (rôle exécutant / non autorisé à modifier les hypothèses).</p>
         )}
-        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-          <button onClick={()=>onNavigate("info")} className="text-xs underline">Fiche Infos</button>
-          <button type="button" onClick={()=>setShowMissingProofs(v=>!v)} className="rounded border px-2.5 py-1 text-xs">
-            {showMissingProofs?"Masquer les preuves manquantes":"Voir les preuves manquantes"}
-          </button>
-          <button type="button" onClick={onExportOffline} className="rounded border px-2.5 py-1 text-xs">Exporter le bilan (hors ligne JSON)</button>
-        </div>
-        {showMissingProofs&&(()=>{
-          const missing=listMissingProofs({
-            hasValidatedArea:draft?.validatedAreaHa!=null&&Boolean(draft?.contextValidated),
-            hasLiveTreeCount:draft?.liveTreesCount!=null&&Boolean(draft?.contextValidated),
-            hasObservedStage:view.rows.some(r=>r.observedDates!==null),
-            hasValidatedWaterVolume:false,
-            hasValidatedSoilLab:false,
-            hasValidatedTargetYield:view.targetYield!==null,
-          });
-          return <div className="rounded border bg-muted/40 p-2 text-xs space-y-1">
-            <p className="font-medium">Preuves manquantes avant qualification ({missing.length}) :</p>
-            <ul className="list-disc pl-4">{missing.map(item=><li key={item}>{item}</li>)}</ul>
-          </div>;
-        })()}
-        {exportFeedback&&<p className="text-xs text-muted-foreground break-all">{exportFeedback}</p>}
+
+        {(waterBlendCa&&!waterBlendCa.blocked)||(waterSar)||(chemistryCheck.alerts.length>0)?(
+          <div className="rounded border bg-muted/30 p-2 text-xs space-y-1">
+            <p className="font-medium">Indicateurs eau &amp; chimie (informatifs, zéro prescription) :</p>
+            {waterBlendCa&&!waterBlendCa.blocked&&<p>Flux brut Ca eau : <b>{text(waterBlendCa.grossKg)} kg Ca brut</b> ({text(waterBlendCa.totalVolumeM3)} m³).</p>}
+            {chemistryCheck.alerts.map(a=><p key={a}>• {a}</p>)}
+          </div>
+        ):null}
       </div>
 
-      <div className="rounded-xl border bg-card p-3">
-        <h3 className="font-semibold text-sm">Phases et contributions · {element}</h3>
-        <p className="text-xs text-muted-foreground mt-1">Unités : kg élément/ha par phase. Modèles de phases sans dates de terrain. Aucune déduction des stocks non accessibles, aucune réserve fixe.</p>
-        <div className="overflow-x-auto mt-3"><table className="w-full text-xs min-w-[860px]"><thead><tr className="border-b text-left">
+      {/* Étape 5 : 4 livres, reste, justification et preuves manquantes */}
+      <div className="rounded-xl border bg-card p-3 space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="font-semibold text-sm">5. Quatre livres de comptes &amp; preuves manquantes · {element}</h3>
+          <button type="button" onClick={()=>setShowMissingProofs(v=>!v)} className="rounded border px-2.5 py-1 text-xs">
+            {showMissingProofs?"Masquer les preuves manquantes":`Voir les preuves manquantes (${missingProofs.length})`}
+          </button>
+        </div>
+        <div className="grid grid-cols-2 gap-2 text-xs">
+          <div className="rounded border p-2"><b>A. Besoin externe</b> : {text(view.annualNeed)} kg/ha</div>
+          <div className="rounded border p-2"><b>B. Offre assimilable</b> : {fourBooks.status==="INCONNU_BLOQUE"?"Incomplète / bloquée":"Qualifiée"}</div>
+          <div className="rounded border p-2"><b>C. Réserves internes</b> : {fourBooks.reservesStatus}</div>
+          <div className="rounded border p-2"><b>D. Bilan &amp; diagnostic</b> : {fourBooks.diagnostic} (aucune dose)</div>
+        </div>
+        {showMissingProofs&&(
+          <div className="rounded border bg-muted/40 p-2 text-xs space-y-1">
+            <p className="font-medium">Preuves manquantes avant qualification ({missingProofs.length}) :</p>
+            {missingProofs.length===0?<p className="text-emerald-700">Toutes les preuves de base du brouillon sont renseignées.</p>:<ul className="list-disc pl-4">{missingProofs.map(item=><li key={item}>{item}</li>)}</ul>}
+          </div>
+        )}
+        <p className="text-xs text-muted-foreground">Unités : kg élément/ha par phase. Modèles de phases sans dates de terrain. Aucune déduction des stocks non accessibles, aucune réserve fixe.</p>
+        <div className="overflow-x-auto"><table className="w-full text-xs min-w-[860px]"><thead><tr className="border-b text-left">
            <th className="p-2">Phase</th><th className="p-2">Besoin</th>{Object.values(labels).map(label=><th key={label} className="p-2">{label}</th>)}<th className="p-2">Reste conditionnel</th><th className="p-2">Surplus</th>
         </tr></thead><tbody>{view.rows.map(row=><tr className="border-b" key={row.code}>
           <td className="p-2"><b>{row.label}</b><br/><span className="text-muted-foreground">{row.observedDates?row.observedDates.start+" → "+row.observedDates.end:"Stade à observer"}</span></td><td className="p-2">{text(row.phaseNeed)}</td>
@@ -215,6 +424,7 @@ export function BesoinsModule({parcel,canEdit,onNavigate}:Props) {
         </tr>)}</tbody></table></div>
       </div>
 
+      {/* Bibliothèque de références */}
       <div className="rounded-xl border bg-card p-3">
         <h3 className="font-semibold text-sm">Bibliothèque de références · {element}</h3>
         <p className="mt-1 text-xs text-muted-foreground">Unités d’origine (élément ou oxyde), densités (arbres/ha), cultivars et contextes sources distincts. Ces lignes n’alimentent jamais le calcul local et les programmes fabricant sont exclus.</p>
@@ -229,6 +439,23 @@ export function BesoinsModule({parcel,canEdit,onNavigate}:Props) {
           <td className="p-2"><b>{r.status}</b><br/>{r.note}</td>
         </tr>)}</tbody></table></div>
       </div>
+
+      {/* Étape 6 : Journal / versions & export hors ligne */}
+      <div className="rounded-xl border bg-card p-3 space-y-2 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="font-semibold text-sm">6. Journal des révisions &amp; export hors ligne</h3>
+          <div className="flex gap-2">
+            <button onClick={()=>onNavigate("info")} className="underline">Fiche Infos</button>
+            <button type="button" onClick={onExportOffline} className="rounded border px-2.5 py-1">Exporter le bilan (hors ligne JSON)</button>
+          </div>
+        </div>
+        {exportFeedback&&<p className="text-muted-foreground break-all">{exportFeedback}</p>}
+        {draft?.revisionHistory&&draft.revisionHistory.length>0?(
+          <ul className="list-disc pl-4 text-muted-foreground">
+            {draft.revisionHistory.map(rev=><li key={rev.version}>v{rev.version} ({rev.updatedAt.slice(0,19).replace("T"," ")}) — {rev.summary}</li>)}
+          </ul>
+        ):<p className="text-muted-foreground">Aucune révision locale enregistrée pour cette campagne.</p>}
+      </div>
     </>}
 
     <div className="rounded-xl border bg-card p-3">
@@ -236,11 +463,6 @@ export function BesoinsModule({parcel,canEdit,onNavigate}:Props) {
       <Link to="/programmes" className="mt-1 text-xs underline">Programme &amp; Agronomie — planning et archives</Link>
       <p className="text-xs text-muted-foreground mt-1">Décompte documentaire seulement. Zéro archive visible ne signifie pas zéro apport. Un statut « exécuté » rétrospectif ne qualifie pas une quantité.</p>
       <ul className="mt-2 divide-y">{archives.map(([label,tab,records])=>{const a=archiveCount(records,view.bounds);return <li key={label} className="flex items-center justify-between gap-2 py-2 text-xs"><span>{label} : {a.count===null?"Non applicable":a.count+" archive(s)"}{a.undated>0?(" • "+a.undated+" non datée(s)"):""}</span><button onClick={()=>onNavigate(tab)} className="underline">Ouvrir</button></li>;})}</ul>
-    </div>
-    <div className="rounded-xl border bg-card p-4 text-xs">
-      <h3 className="font-semibold text-sm">Sources et limites</h3>
-      <p className="mt-1">Cours Zeinab 8–9, référentiels externes (Haïfa, littérature scientifique) à qualifier localement. Analyses préremplies indicatives, mesures d’irrigation à confirmer, inventaire des contributions et réserve effective à documenter.</p>
-      <p className="mt-2">{canEdit?"Brouillon local persistant sur cet appareil ; aucune écriture Supabase ni prescription automatique.":"Consultation uniquement."} Aucun apport n’est déclenché par cet écran.</p>
     </div>
   </div>;
 }
