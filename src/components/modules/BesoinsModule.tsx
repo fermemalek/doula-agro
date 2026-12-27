@@ -121,6 +121,7 @@ export function BesoinsModule({parcel,canEdit,onNavigate}:Props) {
   const [bProofInput,setBProofInput]=useState<string>("");
   const [bDateLotInput,setBDateLotInput]=useState<string>("");
   const [bZeroJustifInput,setBZeroJustifInput]=useState<string>("");
+  const [bSourceConfirmed,setBSourceConfirmed]=useState<boolean>(false);
 
   const existingSoil=useMemo(()=>extractExistingSoilRecords(parcel.id,soil,SOL_PAR_PARCELLE[parcel.id]??null),[parcel.id,soil]);
   const existingWater=useMemo(()=>extractExistingWaterRecords(waterLab,EAU_DEFAULT),[waterLab]);
@@ -284,8 +285,9 @@ export function BesoinsModule({parcel,canEdit,onNavigate}:Props) {
     phaseNeeds,
     entries:bookBEntries,
     blockedByConflict:safePrefillResult.blockedByConflict,
+    expectedPhaseCodes:view.rows.map(r=>r.code),
     requiredSources:["eau","sol","fertilisant"],
-  }),[view.annualNeed,phaseNeeds,bookBEntries,safePrefillResult.blockedByConflict]);
+  }),[view.annualNeed,phaseNeeds,bookBEntries,safePrefillResult.blockedByConflict,view.rows]);
 
   const activeBookView=useMemo(()=>{
     if(selectedPhaseCode==="ALL"){
@@ -350,7 +352,7 @@ export function BesoinsModule({parcel,canEdit,onNavigate}:Props) {
       grossValue:gross,
       low:low??-1,
       high:high??-1,
-      qualified:true,
+      qualified:bSourceConfirmed,
       proofRef:bProofInput.trim(),
       dateOrLot:bDateLotInput.trim(),
       zeroJustification:bZeroJustifInput.trim(),
@@ -367,8 +369,8 @@ export function BesoinsModule({parcel,canEdit,onNavigate}:Props) {
       return;
     }
     setBookBEntries(prev=>[...prev,candidate]);
-    setBLabelInput("");setBGrossInput("");setBLowInput("");setBHighInput("");setBProofInput("");setBDateLotInput("");setBZeroJustifInput("");
-    setDraftFeedback(`Contribution ${candidate.sourceType} (${candidate.phaseCode}) ajoutée au registre Livre B.`);
+    setBLabelInput("");setBGrossInput("");setBLowInput("");setBHighInput("");setBProofInput("");setBDateLotInput("");setBZeroJustifInput("");setBSourceConfirmed(false);
+    setDraftFeedback(`Contribution ${candidate.sourceType} (${candidate.phaseCode}) ajoutée (${candidate.qualified?"qualifiée":"hypothétique non qualifiée"}).`);
   };
 
   const onSaveDraft=()=>{
@@ -673,6 +675,7 @@ export function BesoinsModule({parcel,canEdit,onNavigate}:Props) {
             <label>Preuve Livre B<input aria-label="Preuve Livre B" value={bProofInput} onChange={e=>setBProofInput(e.target.value)} placeholder="ex. EXEC-2027-01" className="mt-1 w-full rounded border bg-background p-1.5" /></label>
             <label>Date / Lot<input aria-label="Date ou lot Livre B" value={bDateLotInput} onChange={e=>setBDateLotInput(e.target.value)} placeholder="ex. 2027-03-10 / LOT-4" className="mt-1 w-full rounded border bg-background p-1.5" /></label>
             <label className="col-span-2">Justification si 0<input aria-label="Justification zéro Livre B" value={bZeroJustifInput} onChange={e=>setBZeroJustifInput(e.target.value)} placeholder="Obligatoire si min=max=0" className="mt-1 w-full rounded border bg-background p-1.5" /></label>
+            <label className="col-span-2 flex items-center gap-2"><input type="checkbox" aria-label="Confirmation source Livre B" checked={bSourceConfirmed} onChange={e=>setBSourceConfirmed(e.target.checked)} />Confirmation source / identité / unité réelle (sinon statut hypothétique)</label>
             <button type="button" onClick={onAddBookBEntry} className="col-span-2 rounded border px-3 py-1.5 text-xs font-medium">Ajouter au registre Livre B</button>
 
             <button type="button" onClick={onSaveDraft} className="col-span-2 rounded border bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground">Enregistrer le brouillon local</button>
@@ -731,15 +734,20 @@ export function BesoinsModule({parcel,canEdit,onNavigate}:Props) {
             {missingProofs.length===0?<p className="text-emerald-700">Toutes les preuves de base du brouillon sont renseignées.</p>:<ul className="list-disc pl-4">{missingProofs.map(item=><li key={item}>{item}</li>)}</ul>}
           </div>
         )}
-        <p className="text-xs text-muted-foreground">Unités : kg élément/ha par phase. Modèles de phases sans dates de terrain. Aucune déduction des stocks non accessibles, aucune réserve fixe.</p>
+        <p className="text-xs text-muted-foreground">Unités : kg élément/ha par phase (raccordé au Livre D / phaseLedger). Aucune déduction des stocks non accessibles, aucune réserve fixe.</p>
         <div className="overflow-x-auto"><table className="w-full text-xs min-w-[860px]"><thead><tr className="border-b text-left">
            <th className="p-2">Phase</th><th className="p-2">Besoin</th>{Object.values(labels).map(label=><th key={label} className="p-2">{label}</th>)}<th className="p-2">Reste conditionnel</th><th className="p-2">Surplus</th>
-        </tr></thead><tbody>{view.rows.map(row=><tr className="border-b" key={row.code}>
-          <td className="p-2"><b>{row.label}</b><br/><span className="text-muted-foreground">{row.observedDates?row.observedDates.start+" → "+row.observedDates.end:"Stade à observer"}</span></td><td className="p-2">{text(row.phaseNeed)}</td>
+        </tr></thead><tbody>{view.rows.map(row=>{
+          const pr=phaseLedger.phaseResults[row.code];
+          const displayNeed=pr?.phaseNeedKgPerHa??row.phaseNeed;
+          const displayRem=pr?pr.remainingInterval:row.remaining;
+          const displaySur=pr?pr.surplusInterval:row.surplus;
+          return <tr className="border-b" key={row.code} data-phase-row={row.code}>
+          <td className="p-2"><b>{row.code} — {row.label}</b><br/><span className="text-muted-foreground">{row.observedDates?row.observedDates.start+" → "+row.observedDates.end:"Stade à observer"}</span></td><td className="p-2">{text(displayNeed)}</td>
           {Object.keys(labels).map(cat=><td className="p-2" key={cat}>{interval(row.contrib[cat as keyof typeof labels])}</td>)}
-          <td className="p-2 font-medium">{row.remaining===null?"Bloqué":interval(row.remaining)}</td>
-          <td className="p-2">{row.surplus===null?"—":interval(row.surplus)}</td>
-        </tr>)}</tbody></table></div>
+          <td className="p-2 font-medium">{displayRem===null?"Bloqué":interval(displayRem)}</td>
+          <td className="p-2">{displaySur===null?"—":interval(displaySur)}</td>
+        </tr>;})}</tbody></table></div>
       </div>
 
       {/* Bibliothèque de références */}

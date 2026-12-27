@@ -2,12 +2,12 @@ import { computeFourBooksBalance, type Interval } from "./va-strategy-engine";
 import type { DraftBookBContribution } from "./needs-draft-store";
 
 /**
- * Agrégation stricte par phase et annuelle du Livre B (AG-BESOINS-003).
- * - Phase choisie = besoin spécifique de cette phase (jamais le besoin annuel).
- * - Annuel = agrégation cohérente des phases complètes uniquement.
- * - Ne mélange jamais une entrée "ALL" avec les phases.
- * - Rejette tout doublon d'une même preuve + date/lot ou source physique.
- * - Exige valeur brute >= assimilable max >= assimilable min >= 0, unité, preuve, date/lot.
+ * Agrégation stricte par phase et annuelle du Livre B (AG-BESOINS-003 — contre-recette durcie).
+ * - Exige l'unité canonique "kg élément/ha" (rejette toute unité arbitraire ex. "mg/L").
+ * - Réconcilie TOUTES les entrées : toute phase inconnue ou hors calendrier bloque le bilan.
+ * - Exige un besoin annuel qualifié (annualNeedKgPerHa !== null) avant toute qualification de phase.
+ * - Rejette tout doublon d'une même preuve + date/lot ou entrée "ALL".
+ * - Exige valeur brute >= assimilable max >= assimilable min >= 0, preuve, date/lot, justification si 0.
  */
 
 export type PhaseLedgerResult = {
@@ -29,6 +29,12 @@ export type AnnualLedgerResult = {
   phaseResults: Record<string, PhaseLedgerResult>;
 };
 
+export function isCanonicalElementUnit(unit: string | undefined | null): boolean {
+  if (!unit) return false;
+  const norm = unit.trim().toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  return norm === "kg element/ha";
+}
+
 export function validateBookBEntry(entry: DraftBookBContribution): { valid: boolean; reason: string | null } {
   const phase = (entry.phaseCode ?? "").trim();
   if (!phase || phase.toUpperCase() === "ALL") {
@@ -37,8 +43,8 @@ export function validateBookBEntry(entry: DraftBookBContribution): { valid: bool
   if (!entry.proofRef?.trim() || !entry.dateOrLot?.trim()) {
     return { valid: false, reason: "PREUVE_ET_DATE_LOT_OBLIGATOIRES" };
   }
-  if (!entry.unit?.trim()) {
-    return { valid: false, reason: "UNITE_OBLIGATOIRE" };
+  if (!isCanonicalElementUnit(entry.unit)) {
+    return { valid: false, reason: "UNITE_NON_CANONIQUE_CONVERSION_REQUISE" };
   }
   if (!Number.isFinite(entry.low) || !Number.isFinite(entry.high) || entry.low < 0 || entry.low > entry.high) {
     return { valid: false, reason: "INTERVALLE_ASSIMILABLE_INVALIDE" };
@@ -57,6 +63,7 @@ export function computePhaseAndAnnualBooks(params: {
   phaseNeeds: Record<string, number>;
   entries: readonly DraftBookBContribution[];
   blockedByConflict: boolean;
+  expectedPhaseCodes?: readonly string[];
   requiredSources?: string[];
 }): AnnualLedgerResult {
   const {
@@ -64,29 +71,38 @@ export function computePhaseAndAnnualBooks(params: {
     phaseNeeds,
     entries,
     blockedByConflict,
+    expectedPhaseCodes,
     requiredSources = ["eau", "sol", "fertilisant"],
   } = params;
 
   const phaseCodes = Object.keys(phaseNeeds).filter(
     (code) => code.trim() && code.toUpperCase() !== "ALL" && Number.isFinite(phaseNeeds[code]) && phaseNeeds[code] > 0
   );
+  const allowedPhases = new Set(expectedPhaseCodes && expectedPhaseCodes.length > 0 ? expectedPhaseCodes : phaseCodes);
 
-  // Détecter tout doublon global de preuve + date/lot ou d'entrée "ALL" mélangée
+  // 1. Vérifier doublons globaux, entrée "ALL", ou phase inconnue / hors calendrier
   const seenProofLot = new Set<string>();
-  let globalDuplicateOrAll = false;
+  let globalError: string | null = null;
   for (const e of entries) {
     const p = (e.phaseCode ?? "").trim();
     if (!p || p.toUpperCase() === "ALL") {
-      globalDuplicateOrAll = true;
+      globalError = "DOUBLON_PREUVE_LOT_OU_ENTREE_ALL";
+      break;
+    }
+    if (!allowedPhases.has(p) || !(p in phaseNeeds)) {
+      globalError = "PHASE_INCONNUE_OU_HORS_CALENDRIER";
       break;
     }
     const sig = `${e.proofRef.trim().toLowerCase()}::${(e.dateOrLot ?? "").trim().toLowerCase()}`;
     if (seenProofLot.has(sig)) {
-      globalDuplicateOrAll = true;
+      globalError = "DOUBLON_PREUVE_LOT_OU_ENTREE_ALL";
       break;
     }
     seenProofLot.add(sig);
   }
+
+  // 2. Exiger un modèle annuel qualifié (annualNeedKgPerHa !== null) avant toute qualification de phase
+  const missingAnnualModel = annualNeedKgPerHa === null || !Number.isFinite(annualNeedKgPerHa) || annualNeedKgPerHa <= 0;
 
   const phaseResults: Record<string, PhaseLedgerResult> = {};
 
@@ -94,12 +110,16 @@ export function computePhaseAndAnnualBooks(params: {
     const phaseNeed = phaseNeeds[code];
     const phaseEntries = entries.filter((e) => e.phaseCode === code);
 
-    if (blockedByConflict || globalDuplicateOrAll) {
+    if (blockedByConflict || globalError || missingAnnualModel) {
       phaseResults[code] = {
         phaseCode: code,
         phaseNeedKgPerHa: phaseNeed,
         status: "INCONNU_BLOQUE",
-        diagnostic: blockedByConflict ? "CONFLIT_BLOQUANT" : "DOUBLON_PREUVE_LOT_OU_ENTREE_ALL",
+        diagnostic: blockedByConflict
+          ? "CONFLIT_BLOQUANT"
+          : globalError
+            ? globalError
+            : "MODELE_ABSORPTION_ANNUEL_NON_VALIDE",
         remainingInterval: null,
         surplusInterval: null,
         validEntriesCount: 0,
@@ -147,21 +167,18 @@ export function computePhaseAndAnnualBooks(params: {
     };
   }
 
-  // Agrégation annuelle : uniquement si phases configurées, cohérentes avec le besoin annuel, et TOUTES complètes
-  if (
-    blockedByConflict ||
-    globalDuplicateOrAll ||
-    annualNeedKgPerHa === null ||
-    phaseCodes.length === 0
-  ) {
+  // 3. Agrégation annuelle : uniquement si modèle annuel qualifié, aucune erreur globale, somme cohérente, et TOUTES phases complètes
+  if (blockedByConflict || globalError || missingAnnualModel || phaseCodes.length === 0) {
     return {
       annualNeedKgPerHa,
       status: "INCONNU_BLOQUE",
       diagnostic: blockedByConflict
         ? "CONFLIT_BLOQUANT"
-        : globalDuplicateOrAll
-          ? "DOUBLON_PREUVE_LOT_OU_ENTREE_ALL"
-          : "PHASES_OU_BESOIN_ANNUEL_INCOMPLETS",
+        : globalError
+          ? globalError
+          : missingAnnualModel
+            ? "MODELE_ABSORPTION_ANNUEL_NON_VALIDE"
+            : "PHASES_OU_BESOIN_ANNUEL_INCOMPLETS",
       remainingInterval: null,
       surplusInterval: null,
       phaseResults,
@@ -201,8 +218,18 @@ export function computePhaseAndAnnualBooks(params: {
 
   return {
     annualNeedKgPerHa,
-    status: remLow === 0 && remHigh === 0 ? "EQUILIBRE_CONDITIONNEL" : remLow <= 0 && remHigh >= 0 ? "INDETERMINE_CHEVAUCHE_ZERO" : "BILAN_QUALIFIE",
-    diagnostic: remLow === 0 && remHigh === 0 ? "EQUILIBRE_CONDITIONNEL" : remLow <= 0 && remHigh >= 0 ? "INDETERMINE_CHEVAUCHE_ZERO" : "DEFICIT_A_EXAMINER",
+    status:
+      remLow === 0 && remHigh === 0
+        ? "EQUILIBRE_CONDITIONNEL"
+        : remLow <= 0 && remHigh >= 0
+          ? "INDETERMINE_CHEVAUCHE_ZERO"
+          : "BILAN_QUALIFIE",
+    diagnostic:
+      remLow === 0 && remHigh === 0
+        ? "EQUILIBRE_CONDITIONNEL"
+        : remLow <= 0 && remHigh >= 0
+          ? "INDETERMINE_CHEVAUCHE_ZERO"
+          : "DEFICIT_A_EXAMINER",
     remainingInterval: { low: remLow, high: remHigh },
     surplusInterval: { low: surLow, high: surHigh },
     phaseResults,

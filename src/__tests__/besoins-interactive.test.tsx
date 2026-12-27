@@ -63,6 +63,8 @@ describe("Interaction réelle BesoinsModule — Recette par phase A40/B60 et agr
       fireEvent.change(screen.getByLabelText("Assimilable max"), { target: { value: high } });
       fireEvent.change(screen.getByLabelText("Preuve Livre B"), { target: { value: proof } });
       fireEvent.change(screen.getByLabelText("Date ou lot Livre B"), { target: { value: dateLot } });
+      const cb = screen.getByLabelText("Confirmation source Livre B") as HTMLInputElement;
+      if (!cb.checked) fireEvent.click(cb);
       fireEvent.click(screen.getByText("Ajouter au registre Livre B"));
     };
 
@@ -71,9 +73,12 @@ describe("Interaction réelle BesoinsModule — Recette par phase A40/B60 et agr
     addContrib("OL1", "sol", "8", "3", "6", "S-OL1", "2027-01-12");
     addContrib("OL1", "fertilisant", "12", "5", "10", "F-OL1", "2027-01-15/LOT1");
 
-    // Enregistrer -> vérifier OL1 = [20, 30] mais ANNUEL BLOQUÉ car OL2 incomplète
+    // Enregistrer -> vérifier OL1 = [20, 30] dans Livre D ET dans la ligne du tableau, mais ANNUEL BLOQUÉ car OL2 incomplète
     fireEvent.click(screen.getByText("Enregistrer le brouillon local"));
     expect(document.body.textContent).toContain("PHASE_INCOMPLETE_ANNUEL_BLOQUE");
+    const rowOl1 = document.querySelector('tr[data-phase-row="OL1"]');
+    expect(rowOl1?.textContent).toContain("40");
+    expect(rowOl1?.textContent).toContain("20 – 30");
 
     fireEvent.change(screen.getByLabelText("Filtrer par phase"), { target: { value: "OL1" } });
     expect(document.body.textContent).toContain("[20, 30] kg/ha");
@@ -89,6 +94,10 @@ describe("Interaction réelle BesoinsModule — Recette par phase A40/B60 et agr
 
     fireEvent.click(screen.getByText("Enregistrer le brouillon local"));
 
+    const rowOl2 = document.querySelector('tr[data-phase-row="OL2"]');
+    expect(rowOl2?.textContent).toContain("60");
+    expect(rowOl2?.textContent).toContain("10 – 20");
+
     fireEvent.change(screen.getByLabelText("Filtrer par phase"), { target: { value: "OL2" } });
     expect(document.body.textContent).toContain("[10, 20] kg/ha");
 
@@ -99,6 +108,13 @@ describe("Interaction réelle BesoinsModule — Recette par phase A40/B60 et agr
     unmount();
     render(React.createElement(BesoinsModule, { parcel: SYNTH_PARCEL, canEdit: true, onNavigate: () => {} }));
     expect(document.body.textContent).toContain("[30, 50] kg/ha");
+
+    // Vérification du JSON persisté en localStorage (phaseNeedsByElement + contributionsByElement)
+    const rawSaved = localStorage.getItem(`doula-needs-draft-v1:p3:${new Date().getFullYear()}`);
+    expect(rawSaved).toBeTruthy();
+    const parsedSaved = JSON.parse(rawSaved!);
+    expect(parsedSaved.phaseNeedsByElement.K).toEqual({ OL1: 40, OL2: 60 });
+    expect(parsedSaved.contributionsByElement.K.length).toBe(6);
 
     fireEvent.change(screen.getByLabelText("Secteur homogène"), { target: { value: "S2-Ferkani" } });
     expect(document.body.textContent).not.toContain("[30, 50] kg/ha");

@@ -1,0 +1,98 @@
+import { describe, it, expect } from "vitest";
+import { computePhaseAndAnnualBooks, validateBookBEntry } from "../lib/needs-phase-ledger";
+import type { DraftBookBContribution } from "../lib/needs-draft-store";
+
+function makeEntry(over: Partial<DraftBookBContribution>): DraftBookBContribution {
+  return {
+    key: "k-1",
+    phaseCode: "A",
+    sourceType: "fertilisant",
+    label: "Test",
+    unit: "kg élément/ha",
+    grossValue: 20,
+    low: 10,
+    high: 15,
+    qualified: true,
+    proofRef: "PROOF-1",
+    dateOrLot: "2027-02-01/L1",
+    ...over,
+  };
+}
+
+describe("Contre-recette adversariale AG-BESOINS-003 (3 négatifs + positif A40/B60 + zéro justifié)", () => {
+  it("Adversarial 1 : validateBookBEntry rejette unit='mg/L' (exige unité canonique kg élément/ha)", () => {
+    const res = validateBookBEntry(makeEntry({ unit: "mg/L" }));
+    expect(res.valid).toBe(false);
+    expect(res.reason).toBe("UNITE_NON_CANONIQUE_CONVERSION_REQUISE");
+
+    expect(validateBookBEntry(makeEntry({ unit: "kg élément/ha" })).valid).toBe(true);
+  });
+
+  it("Adversarial 2 : une contribution sur phase UNKNOWN bloque le bilan (jamais ignorée)", () => {
+    const res = computePhaseAndAnnualBooks({
+      annualNeedKgPerHa: 100,
+      phaseNeeds: { A: 100 },
+      expectedPhaseCodes: ["A"],
+      blockedByConflict: false,
+      entries: [
+        makeEntry({ key: "e1", phaseCode: "A", sourceType: "eau", proofRef: "E1", dateOrLot: "D1" }),
+        makeEntry({ key: "s1", phaseCode: "A", sourceType: "sol", proofRef: "S1", dateOrLot: "D2" }),
+        makeEntry({ key: "f1", phaseCode: "A", sourceType: "fertilisant", proofRef: "F1", dateOrLot: "D3" }),
+        makeEntry({ key: "u1", phaseCode: "UNKNOWN", sourceType: "fertilisant", proofRef: "U1", dateOrLot: "D4" }),
+      ],
+    });
+    expect(res.status).toBe("INCONNU_BLOQUE");
+    expect(res.diagnostic).toBe("PHASE_INCONNUE_OU_HORS_CALENDRIER");
+    expect(res.phaseResults.A.status).toBe("INCONNU_BLOQUE");
+  });
+
+  it("Adversarial 3 : annualNeedKgPerHa=null + phaseNeeds:{A:100} + 3 contributions qualifiées -> BLOQUÉ", () => {
+    const res = computePhaseAndAnnualBooks({
+      annualNeedKgPerHa: null,
+      phaseNeeds: { A: 100 },
+      expectedPhaseCodes: ["A"],
+      blockedByConflict: false,
+      entries: [
+        makeEntry({ key: "e1", phaseCode: "A", sourceType: "eau", proofRef: "E1", dateOrLot: "D1" }),
+        makeEntry({ key: "s1", phaseCode: "A", sourceType: "sol", proofRef: "S1", dateOrLot: "D2" }),
+        makeEntry({ key: "f1", phaseCode: "A", sourceType: "fertilisant", proofRef: "F1", dateOrLot: "D3" }),
+      ],
+    });
+    expect(res.status).toBe("INCONNU_BLOQUE");
+    expect(res.phaseResults.A.status).toBe("INCONNU_BLOQUE");
+    expect(res.phaseResults.A.diagnostic).toBe("MODELE_ABSORPTION_ANNUEL_NON_VALIDE");
+  });
+
+  it("Positif A40/B60 sur calendrier synthétique ['A','B'] + zéro phase justifié", () => {
+    const res = computePhaseAndAnnualBooks({
+      annualNeedKgPerHa: 100,
+      phaseNeeds: { A: 40, B: 60 },
+      expectedPhaseCodes: ["A", "B"],
+      blockedByConflict: false,
+      entries: [
+        // Phase A : eau 0 justifié + sol [4,8] + fert [6,12] = [10,20] -> reste [20,30]
+        makeEntry({
+          key: "a-e",
+          phaseCode: "A",
+          sourceType: "eau",
+          grossValue: 0,
+          low: 0,
+          high: 0,
+          zeroJustification: "Aucune irrigation en phase A (pluviale)",
+          proofRef: "EA1",
+          dateOrLot: "D1",
+        }),
+        makeEntry({ key: "a-s", phaseCode: "A", sourceType: "sol", grossValue: 10, low: 4, high: 8, proofRef: "SA1", dateOrLot: "D2" }),
+        makeEntry({ key: "a-f", phaseCode: "A", sourceType: "fertilisant", grossValue: 15, low: 6, high: 12, proofRef: "FA1", dateOrLot: "D3" }),
+        // Phase B : [10,12] + [10,13] + [20,25] = [40,50] -> reste [10,20]
+        makeEntry({ key: "b-e", phaseCode: "B", sourceType: "eau", grossValue: 15, low: 10, high: 12, proofRef: "EB1", dateOrLot: "D4" }),
+        makeEntry({ key: "b-s", phaseCode: "B", sourceType: "sol", grossValue: 18, low: 10, high: 13, proofRef: "SB1", dateOrLot: "D5" }),
+        makeEntry({ key: "b-f", phaseCode: "B", sourceType: "fertilisant", grossValue: 30, low: 20, high: 25, proofRef: "FB1", dateOrLot: "D6" }),
+      ],
+    });
+    expect(res.phaseResults.A.remainingInterval).toEqual({ low: 20, high: 30 });
+    expect(res.phaseResults.B.remainingInterval).toEqual({ low: 10, high: 20 });
+    expect(res.status).toBe("BILAN_QUALIFIE");
+    expect(res.remainingInterval).toEqual({ low: 30, high: 50 });
+  });
+});
