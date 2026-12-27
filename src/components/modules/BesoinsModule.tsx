@@ -76,6 +76,7 @@ export function BesoinsModule({parcel,canEdit,onNavigate}:Props) {
   const [treesInput,setTreesInput]=useState<string>("");
   const [yieldInput,setYieldInput]=useState<string>("");
   const [needInput,setNeedInput]=useState<string>("");
+  const [annualNeedRefInput,setAnnualNeedRefInput]=useState<string>("");
   const [sourceInput,setSourceInput]=useState<string>("");
   const [contextValidated,setContextValidated]=useState<boolean>(false);
   // Étape 2 : Observation stade & stress
@@ -109,10 +110,14 @@ export function BesoinsModule({parcel,canEdit,onNavigate}:Props) {
   // Registre interactif Livre B (secteur × phase × élément)
   const [bookBEntries,setBookBEntries]=useState<DraftBookBContribution[]>(()=>draft?.contributionsByElement?.[element]??[]);
   const [phaseNeeds,setPhaseNeeds]=useState<Record<string,number>>(()=>draft?.phaseNeedsByElement?.[element]??{});
+  const [phaseNeedProvenance,setPhaseNeedProvenance]=useState<Record<string,{sourceRef:string;referenceId:string;observedStageValidated:boolean}>>(()=>draft?.phaseNeedProvenanceByElement?.[element]??{});
   const [justifiedZeroPhaseNeeds,setJustifiedZeroPhaseNeeds]=useState<Record<string,{justification:string;sourceRef:string}>>(()=>draft?.justifiedZeroPhaseNeedsByElement?.[element]??{});
   const [selectedPhaseCode,setSelectedPhaseCode]=useState<string>("ALL");
   const [bPhaseInput,setBPhaseInput]=useState<string>("OL1");
   const [bPhaseNeedInput,setBPhaseNeedInput]=useState<string>("");
+  const [bPhaseSourceInput,setBPhaseSourceInput]=useState<string>("");
+  const [bPhaseRefIdInput,setBPhaseRefIdInput]=useState<string>("");
+  const [bPhaseStageValidated,setBPhaseStageValidated]=useState<boolean>(false);
   const [bSourceType,setBSourceType]=useState<"eau"|"sol"|"fertilisant">("fertilisant");
   const [bLabelInput,setBLabelInput]=useState<string>("");
   const [bUnitInput,setBUnitInput]=useState<string>("kg élément/ha");
@@ -140,6 +145,7 @@ export function BesoinsModule({parcel,canEdit,onNavigate}:Props) {
     setYieldInput(loaded?.targetYieldTHa!=null?String(loaded.targetYieldTHa):"");
     const elVal=loaded?.annualNeedKgElementPerHa?.[element];
     setNeedInput(elVal!=null?String(elVal):"");
+    setAnnualNeedRefInput(loaded?.annualNeedReferenceIdByElement?.[element]??"");
     setSourceInput(loaded?.sourceRef??"");
     setContextValidated(Boolean(loaded?.contextValidated));
     setStageCodeInput(loaded?.observedStageCode??"");
@@ -164,6 +170,7 @@ export function BesoinsModule({parcel,canEdit,onNavigate}:Props) {
     setSoilHorizonDocumented(Boolean(loaded?.soilHorizonDocumented));
     setBookBEntries(loaded?.contributionsByElement?.[element]??[]);
     setPhaseNeeds(loaded?.phaseNeedsByElement?.[element]??{});
+    setPhaseNeedProvenance(loaded?.phaseNeedProvenanceByElement?.[element]??{});
     setJustifiedZeroPhaseNeeds(loaded?.justifiedZeroPhaseNeedsByElement?.[element]??{});
     setDraftFeedback(null);
   },[parcel.id,year,element,sectorInput,safePrefillResult.prefill]);
@@ -284,15 +291,15 @@ export function BesoinsModule({parcel,canEdit,onNavigate}:Props) {
   // Vrai registre Livre B par phase et agrégation annuelle cohérente (distinction SIMULATION_MANUELLE vs BILAN_QUALIFIE)
   const phaseLedger=useMemo(()=>computePhaseAndAnnualBooks({
     annualNeedKgPerHa:view.annualNeed,
-    annualNeedReferenceId:view.annualSourceId?`local-${parcel.id}-${sectorInput.trim()||"S1"}-${year}-${element}`:null,
+    annualNeedReferenceId:annualNeedRefInput.trim()||null,
     phaseNeeds,
-    phaseNeedProvenance:draft?.phaseNeedProvenanceByElement?.[element]??{},
+    phaseNeedProvenance,
     entries:bookBEntries,
     blockedByConflict:safePrefillResult.blockedByConflict,
     expectedPhaseCodes:view.rows.map(r=>r.code),
     justifiedZeroPhaseNeeds,
     requiredSources:["eau","sol","fertilisant"],
-  }),[view.annualNeed,view.annualSourceId,parcel.id,sectorInput,year,element,phaseNeeds,draft?.phaseNeedProvenanceByElement,bookBEntries,safePrefillResult.blockedByConflict,view.rows,justifiedZeroPhaseNeeds]);
+  }),[view.annualNeed,annualNeedRefInput,phaseNeeds,phaseNeedProvenance,bookBEntries,safePrefillResult.blockedByConflict,view.rows,justifiedZeroPhaseNeeds]);
 
   const activeBookView=useMemo(()=>{
     if(selectedPhaseCode==="ALL"){
@@ -346,6 +353,36 @@ export function BesoinsModule({parcel,canEdit,onNavigate}:Props) {
         return;
       }
       setJustifiedZeroPhaseNeeds(prev=>({...prev,[bPhaseInput]:{justification:justif,sourceRef:src}}));
+      setPhaseNeedProvenance(prev=>{
+        const next={...prev};
+        delete next[bPhaseInput];
+        return next;
+      });
+    }else{
+      const splitSrc=bPhaseSourceInput.trim();
+      const linkedRef=(bPhaseRefIdInput.trim()||annualNeedRefInput.trim());
+      const stageEvidenceOk=Boolean(
+        bPhaseStageValidated&&
+        stageDateInput.trim()&&
+        isValidCalendarDateIso(stageDateInput.trim())&&
+        stageProofInput.trim()
+      );
+      if(splitSrc&&linkedRef&&stageEvidenceOk){
+        setPhaseNeedProvenance(prev=>({
+          ...prev,
+          [bPhaseInput]:{
+            sourceRef:splitSrc,
+            referenceId:linkedRef,
+            observedStageValidated:true,
+          },
+        }));
+      }else{
+        setPhaseNeedProvenance(prev=>{
+          const next={...prev};
+          delete next[bPhaseInput];
+          return next;
+        });
+      }
     }
     setPhaseNeeds(prev=>({...prev,[bPhaseInput]:val}));
     setBPhaseNeedInput("");
@@ -432,9 +469,17 @@ export function BesoinsModule({parcel,canEdit,onNavigate}:Props) {
         ...(draft?.annualNeedKgElementPerHa??{}),
         [element]:parseNullableNumber(needInput),
       },
+      annualNeedReferenceIdByElement:{
+        ...(draft?.annualNeedReferenceIdByElement??{}),
+        [element]:annualNeedRefInput.trim(),
+      },
       phaseNeedsByElement:{
         ...(draft?.phaseNeedsByElement??{}),
         [element]:phaseNeeds,
+      },
+      phaseNeedProvenanceByElement:{
+        ...(draft?.phaseNeedProvenanceByElement??{}),
+        [element]:phaseNeedProvenance,
       },
       justifiedZeroPhaseNeedsByElement:{
         ...(draft?.justifiedZeroPhaseNeedsByElement??{}),
@@ -626,6 +671,7 @@ export function BesoinsModule({parcel,canEdit,onNavigate}:Props) {
             <label>Arbres vivants<input aria-label="Arbres vivants" value={treesInput} onChange={e=>setTreesInput(e.target.value)} placeholder="ex. 282" className="mt-1 w-full rounded border bg-background p-1.5" /></label>
             <label>Rendement cible (t/ha)<input aria-label="Rendement cible" value={yieldInput} onChange={e=>setYieldInput(e.target.value)} placeholder="ex. 5" className="mt-1 w-full rounded border bg-background p-1.5" /></label>
             <label>Besoin brut {element} (kg/ha)<input aria-label="Besoin brut" value={needInput} onChange={e=>setNeedInput(e.target.value)} placeholder="ex. 100" className="mt-1 w-full rounded border bg-background p-1.5" /></label>
+            <label>Réf. absorption annuelle (versionnée)<input aria-label="Référence absorption annuelle" value={annualNeedRefInput} onChange={e=>setAnnualNeedRefInput(e.target.value)} placeholder="ex. REF-ABS-2027-v1" className="mt-1 w-full rounded border bg-background p-1.5" /></label>
             <label>Référence / preuve unité<input aria-label="Preuve unité" value={sourceInput} onChange={e=>setSourceInput(e.target.value)} placeholder="ex. RELEVE-2027" className="mt-1 w-full rounded border bg-background p-1.5" /></label>
             <label className="col-span-2 flex items-center gap-2"><input type="checkbox" checked={contextValidated} onChange={e=>setContextValidated(e.target.checked)} />Unité et source qualifiées (une preuve écrite reste obligatoire)</label>
 
@@ -678,6 +724,9 @@ export function BesoinsModule({parcel,canEdit,onNavigate}:Props) {
                 <button type="button" onClick={onSetPhaseNeed} className="rounded border px-2 text-xs whitespace-nowrap">Fixer</button>
               </div>
             </label>
+            <label>Source ventilation phase<input aria-label="Source ventilation phase" value={bPhaseSourceInput} onChange={e=>setBPhaseSourceInput(e.target.value)} placeholder="ex. SPLIT-OL1-v1 (sinon simulation)" className="mt-1 w-full rounded border bg-background p-1.5" /></label>
+            <label>Réf. absorption liée (phase)<input aria-label="Référence absorption phase" value={bPhaseRefIdInput} onChange={e=>setBPhaseRefIdInput(e.target.value)} placeholder="ex. REF-ABS-2027-v1" className="mt-1 w-full rounded border bg-background p-1.5" /></label>
+            <label className="col-span-2 flex items-center gap-2"><input type="checkbox" aria-label="Stade observé validé phase" checked={bPhaseStageValidated} onChange={e=>setBPhaseStageValidated(e.target.checked)} />Stade observé validé pour cette phase (date &amp; preuve observation requises pour qualifier ; sinon simulation manuelle)</label>
             <label>Source Livre B
               <select aria-label="Source Livre B" value={bSourceType} onChange={e=>setBSourceType(e.target.value as "eau"|"sol"|"fertilisant")} className="mt-1 w-full rounded border bg-background p-1.5">
                 <option value="eau">Eau</option>
@@ -744,7 +793,7 @@ export function BesoinsModule({parcel,canEdit,onNavigate}:Props) {
           <div className="rounded border p-2"><b>A. Besoin ({selectedPhaseCode==="ALL"?"annuel":selectedPhaseCode})</b> : {text(fourBooks.needKgPerHa)} kg/ha</div>
           <div className="rounded border p-2"><b>B. Offre assimilable</b> : {fourBooks.status==="INCONNU_BLOQUE"?"Incomplète / bloquée":`${fourBooks.validEntriesCount} source(s) qualifiée(s)`}</div>
           <div className="rounded border p-2"><b>C. Réserves internes</b> : {fourBooks.reservesStatus}</div>
-          <div className="rounded border p-2"><b>D. Bilan &amp; reste</b> : {fourBooks.remainingInterval?`[${fourBooks.remainingInterval.low}, ${fourBooks.remainingInterval.high}] kg/ha (${fourBooks.diagnostic})`:`${fourBooks.diagnostic} (bloqué · aucune dose)`}</div>
+          <div className="rounded border p-2"><b>D. Bilan &amp; reste</b> : {fourBooks.remainingInterval?`[${fourBooks.remainingInterval.low}, ${fourBooks.remainingInterval.high}] kg/ha (${fourBooks.status} · ${fourBooks.diagnostic})`:`${fourBooks.status} · ${fourBooks.diagnostic} (bloqué · aucune dose)`}</div>
         </div>
         {showMissingProofs&&(
           <div className="rounded border bg-muted/40 p-2 text-xs space-y-1">
