@@ -19,11 +19,19 @@ import {
   computeTargetKgPerTree,
   computeWaterSAR,
   evaluateChemistryAndStress,
+  evaluateCompostContribution,
   invalidateApprovalOnUnitChange,
   isValidCalendarDateIso,
   listMissingProofs,
+  validateLabSample,
   type UnitDecision,
 } from "@/lib/va-strategy-engine";
+import {
+  classifyUsdaSoilPh,
+  evaluateBbchContext,
+  evaluateFaoWaterQuality,
+  type CropScale,
+} from "@/lib/va-r001-catalog";
 
 type TargetTab = "info" | "plan" | "prevision" | "analyses" | "amendement" | "fertilisation" | "irrigation" | "pulverisation";
 type Props = { parcel: Parcel; canEdit: boolean; onNavigate: (tab:TargetTab)=>void };
@@ -164,6 +172,44 @@ export function BesoinsModule({parcel,canEdit,onNavigate}:Props) {
     waterNaMgL:draft?.waterNaMgL??null,
     waterStressObserved:Boolean(draft?.waterStressObserved),
   }),[draft?.soilPh,waterSar?.sar,draft?.waterEcDsM,draft?.waterClMgL,draft?.waterNaMgL,draft?.waterStressObserved]);
+
+  const faoWater=useMemo(()=>evaluateFaoWaterQuality({
+    ecwDsM:draft?.waterEcDsM??null,
+    sar:waterSar?.sar??null,
+    clMgL:draft?.waterClMgL??null,
+    naMgL:draft?.waterNaMgL??null,
+    mode:"goutte_a_goutte",
+  }),[draft?.waterEcDsM,waterSar?.sar,draft?.waterClMgL,draft?.waterNaMgL]);
+
+  const bbchCheck=useMemo(()=>{
+    if(!draft?.observedStageCode||!draft?.observedBbch)return null;
+    if(parcel.type!=="olivier"&&parcel.type!=="nectarine"&&parcel.type!=="pommier")return null;
+    const digits=draft.observedBbch.replace(/\D/g,"").slice(0,2);
+    if(digits.length!==2)return null;
+    return evaluateBbchContext({crop:parcel.type as CropScale,currentPhaseCode:draft.observedStageCode,bbchCode:digits});
+  },[parcel.type,draft?.observedStageCode,draft?.observedBbch]);
+
+  const phCheck=useMemo(()=>classifyUsdaSoilPh(draft?.soilPh??null,draft?.soilMethodConfirmed?"1:1_eau":"inconnue"),[draft?.soilPh,draft?.soilMethodConfirmed]);
+
+  const labCheck=useMemo(()=>{
+    if(!draft?.soilLabProofRef)return null;
+    return validateLabSample({
+      canonicalParcelId:parcel.id,
+      labLabel:draft.soilLabProofRef,
+      receptionDateIso:draft.observedStageDate||"2026-01-01",
+      releaseDateIso:draft.observedStageDate||"2026-01-01",
+      ecMethodConfirmed:Boolean(draft.soilMethodConfirmed),
+      horizonDocumented:Boolean(draft.soilHorizonDocumented),
+      unitsConfirmed:Boolean(draft.soilMethodConfirmed),
+      proofId:draft.soilLabProofRef,
+    });
+  },[parcel.id,draft?.soilLabProofRef,draft?.observedStageDate,draft?.soilMethodConfirmed,draft?.soilHorizonDocumented]);
+
+  const compostCheck=useMemo(()=>evaluateCompostContribution({
+    state:"prepare",
+    dryMatterAnalyzed:false,
+    mineralizationDocumented:false,
+  }),[]);
 
   const hasValidObservedStage=Boolean(
     draft?.observedStageCode?.trim()&&
@@ -384,10 +430,15 @@ export function BesoinsModule({parcel,canEdit,onNavigate}:Props) {
           <p className="text-xs text-muted-foreground">Consultation en lecture seule (rôle exécutant / non autorisé à modifier les hypothèses).</p>
         )}
 
-        {(waterBlendCa&&!waterBlendCa.blocked)||(waterSar)||(chemistryCheck.alerts.length>0)?(
+        {(waterBlendCa&&!waterBlendCa.blocked)||(waterSar)||(chemistryCheck.alerts.length>0)||bbchCheck||labCheck?(
           <div className="rounded border bg-muted/30 p-2 text-xs space-y-1">
-            <p className="font-medium">Indicateurs eau &amp; chimie (informatifs, zéro prescription) :</p>
+            <p className="font-medium">Indicateurs eau, chimie, BBCH &amp; labo (Option B R001 · informatifs, zéro prescription) :</p>
             {waterBlendCa&&!waterBlendCa.blocked&&<p>Flux brut Ca eau : <b>{text(waterBlendCa.grossKg)} kg Ca brut</b> ({text(waterBlendCa.totalVolumeM3)} m³).</p>}
+            {faoWater.salinityClass!=="INCONNU"&&<p>• FAO Eau (Table 1) : salinité <b>{faoWater.salinityClass}</b> ; infiltration (SAR×ECw) <b>{faoWater.infiltrationClass}</b>. {faoWater.clNote}</p>}
+            {phCheck.classified&&<p>• pH sol USDA (1:1 eau) : <b>{phCheck.label}</b> (brut {phCheck.rawPh}, arrondi {phCheck.roundedPh} — descriptif, non cible).</p>}
+            {bbchCheck&&<p>• BBCH contextuel : {bbchCheck.note}</p>}
+            {labCheck&&<p>• Contrôle labo sol (V06) : <b>{labCheck.status}</b>{labCheck.reasons.length>0?` (${labCheck.reasons.join(", ")})`:""}.</p>}
+            <p>• Compost (V07) : <b>{compostCheck.status}</b> (préparé non épandu ≠ crédit).</p>
             {chemistryCheck.alerts.map(a=><p key={a}>• {a}</p>)}
           </div>
         ):null}
