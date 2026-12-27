@@ -44,6 +44,7 @@ export type ParcelNeedsDraft = {
   targetYieldTHa: number | null;
   annualNeedKgElementPerHa: Partial<Record<Element, number | null>>;
   phaseNeedsByElement?: Partial<Record<Element, Record<string, number>>>;
+  phaseNeedProvenanceByElement?: Partial<Record<Element, Record<string, { sourceRef: string; referenceId: string; observedStageValidated: boolean }>>>;
   justifiedZeroPhaseNeedsByElement?: Partial<Record<Element, Record<string, { justification: string; sourceRef: string }>>>;
   contextNote: string;
   contextValidated: boolean;

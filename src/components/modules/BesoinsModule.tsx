@@ -281,16 +281,18 @@ export function BesoinsModule({parcel,canEdit,onNavigate}:Props) {
     hasValidatedTargetYield:view.targetYield!==null,
   }),[draft,hasValidObservedStage,hasValidatedWaterVolume,hasValidatedSoilLab,view.rows,view.targetYield]);
 
-  // Vrai registre Livre B par phase et agrégation annuelle cohérente (aucun mélange ALL/phase)
+  // Vrai registre Livre B par phase et agrégation annuelle cohérente (distinction SIMULATION_MANUELLE vs BILAN_QUALIFIE)
   const phaseLedger=useMemo(()=>computePhaseAndAnnualBooks({
     annualNeedKgPerHa:view.annualNeed,
+    annualNeedReferenceId:view.annualSourceId?`local-${parcel.id}-${sectorInput.trim()||"S1"}-${year}-${element}`:null,
     phaseNeeds,
+    phaseNeedProvenance:draft?.phaseNeedProvenanceByElement?.[element]??{},
     entries:bookBEntries,
     blockedByConflict:safePrefillResult.blockedByConflict,
     expectedPhaseCodes:view.rows.map(r=>r.code),
     justifiedZeroPhaseNeeds,
     requiredSources:["eau","sol","fertilisant"],
-  }),[view.annualNeed,phaseNeeds,bookBEntries,safePrefillResult.blockedByConflict,view.rows,justifiedZeroPhaseNeeds]);
+  }),[view.annualNeed,view.annualSourceId,parcel.id,sectorInput,year,element,phaseNeeds,draft?.phaseNeedProvenanceByElement,bookBEntries,safePrefillResult.blockedByConflict,view.rows,justifiedZeroPhaseNeeds]);
 
   const activeBookView=useMemo(()=>{
     if(selectedPhaseCode==="ALL"){

@@ -3,13 +3,13 @@ import type { DraftBookBContribution } from "./needs-draft-store";
 
 /**
  * Agrégation stricte par phase et annuelle du Livre B (AG-BESOINS-003).
- * - Réconcilie l'ENSEMBLE attendu du calendrier (expectedPhaseCodes) :
- *   - Toute phase attendue absente de phaseNeeds bloque le bilan.
- *   - Toute clé de phaseNeeds hors expectedPhaseCodes (même à 0 et sans contribution) bloque le bilan.
- *   - Toute valeur négative ou non finie dans phaseNeeds bloque le bilan.
- *   - Tout besoin de phase à 0 exige une justification agronomique + source traçable (justifiedZeroPhaseNeeds)
- *     et aucune contribution positive sur cette phase.
- * - Exige l'unité canonique "kg élément/ha" et un modèle annuel qualifié (annualNeedKgPerHa !== null).
+ * - Valide TOUTES les entrées Book B (y compris sur phase à besoin 0) avant tout calcul :
+ *   négatif, NaN, unité non canonique, gross < high, preuve/lot manquants, ou !qualified bloquent.
+ * - Réconcilie l'ensemble attendu du calendrier (expectedPhaseCodes).
+ * - Distingue strictement :
+ *   - BILAN_QUALIFIE : uniquement si annualNeedReferenceId est renseigné ET chaque phase positive
+ *     possède une provenance explicite (sourceRef, referenceId identique, observedStageValidated=true).
+ *   - SIMULATION_MANUELLE : saisie manuelle sans provenance/stade observé qualifié (jamais BILAN_QUALIFIE, sans décision).
  */
 
 export type ZeroPhaseJustification = {
@@ -17,23 +17,38 @@ export type ZeroPhaseJustification = {
   sourceRef: string;
 };
 
+export type PhaseNeedProvenance = {
+  sourceRef: string;
+  referenceId: string;
+  observedStageValidated: boolean;
+};
+
+export type LedgerStatus =
+  | "BILAN_QUALIFIE"
+  | "SIMULATION_MANUELLE"
+  | "EQUILIBRE_CONDITIONNEL"
+  | "INDETERMINE_CHEVAUCHE_ZERO"
+  | "INCONNU_BLOQUE";
+
 export type PhaseLedgerResult = {
   phaseCode: string;
   phaseNeedKgPerHa: number | null;
-  status: "BILAN_QUALIFIE" | "EQUILIBRE_CONDITIONNEL" | "INDETERMINE_CHEVAUCHE_ZERO" | "INCONNU_BLOQUE";
+  status: LedgerStatus;
   diagnostic: string;
   remainingInterval: Interval | null;
   surplusInterval: Interval | null;
   validEntriesCount: number;
+  provenanceQualified: boolean;
 };
 
 export type AnnualLedgerResult = {
   annualNeedKgPerHa: number | null;
-  status: "BILAN_QUALIFIE" | "EQUILIBRE_CONDITIONNEL" | "INDETERMINE_CHEVAUCHE_ZERO" | "INCONNU_BLOQUE";
+  status: LedgerStatus;
   diagnostic: string;
   remainingInterval: Interval | null;
   surplusInterval: Interval | null;
   phaseResults: Record<string, PhaseLedgerResult>;
+  provenanceQualified: boolean;
 };
 
 export function isCanonicalElementUnit(unit: string | undefined | null): boolean {
@@ -67,7 +82,9 @@ export function validateBookBEntry(entry: DraftBookBContribution): { valid: bool
 
 export function computePhaseAndAnnualBooks(params: {
   annualNeedKgPerHa: number | null;
+  annualNeedReferenceId?: string | null;
   phaseNeeds: Record<string, number>;
+  phaseNeedProvenance?: Record<string, PhaseNeedProvenance>;
   entries: readonly DraftBookBContribution[];
   blockedByConflict: boolean;
   expectedPhaseCodes?: readonly string[];
@@ -76,7 +93,9 @@ export function computePhaseAndAnnualBooks(params: {
 }): AnnualLedgerResult {
   const {
     annualNeedKgPerHa,
+    annualNeedReferenceId,
     phaseNeeds,
+    phaseNeedProvenance = {},
     entries,
     blockedByConflict,
     expectedPhaseCodes,
@@ -90,7 +109,7 @@ export function computePhaseAndAnnualBooks(params: {
 
   let globalError: string | null = null;
 
-  // 1. Vérifier toutes les clés et valeurs de phaseNeeds (hors calendrier, négatives, non finies, ALL)
+  // 1. Vérifier toutes les clés et valeurs de phaseNeeds
   for (const key of rawNeedKeys) {
     const val = phaseNeeds[key];
     if (!key.trim() || key.toUpperCase() === "ALL") {
@@ -107,7 +126,7 @@ export function computePhaseAndAnnualBooks(params: {
     }
   }
 
-  // 2. Vérifier doublons globaux, entrée "ALL", ou phase inconnue dans entries
+  // 2. Valider TOUTES les contributions AVANT tout traitement (y compris sur phase à besoin 0)
   const seenProofLot = new Set<string>();
   if (!globalError) {
     for (const e of entries) {
@@ -118,6 +137,15 @@ export function computePhaseAndAnnualBooks(params: {
       }
       if (!expectedSet.has(p) || !(p in phaseNeeds)) {
         globalError = "PHASE_INCONNUE_OU_HORS_CALENDRIER";
+        break;
+      }
+      const check = validateBookBEntry(e);
+      if (!check.valid) {
+        globalError = `ENTREE_LIVRE_B_INVALIDE_${check.reason}`;
+        break;
+      }
+      if (!e.qualified) {
+        globalError = "ENTREE_LIVRE_B_NON_QUALIFIEE";
         break;
       }
       const sig = `${e.proofRef.trim().toLowerCase()}::${(e.dateOrLot ?? "").trim().toLowerCase()}`;
@@ -131,6 +159,7 @@ export function computePhaseAndAnnualBooks(params: {
 
   // 3. Modèle annuel qualifié requis
   const missingAnnualModel = annualNeedKgPerHa === null || !Number.isFinite(annualNeedKgPerHa) || annualNeedKgPerHa <= 0;
+  const hasAnnualRef = Boolean(annualNeedReferenceId?.trim());
 
   const allTargetCodes = hasExpectedCalendar ? [...expectedPhaseCodes!] : rawNeedKeys;
   const phaseResults: Record<string, PhaseLedgerResult> = {};
@@ -153,6 +182,7 @@ export function computePhaseAndAnnualBooks(params: {
         remainingInterval: null,
         surplusInterval: null,
         validEntriesCount: 0,
+        provenanceQualified: false,
       };
       continue;
     }
@@ -166,11 +196,12 @@ export function computePhaseAndAnnualBooks(params: {
         remainingInterval: null,
         surplusInterval: null,
         validEntriesCount: 0,
+        provenanceQualified: false,
       };
       continue;
     }
 
-    // Cas besoin de phase === 0 : exige justification agronomique + source traçable ET aucune contribution positive
+    // Phase à besoin 0 : toutes les entrées ont déjà été validées en étape 2
     if (phaseNeed === 0) {
       const j = justifiedZeroPhaseNeeds[code];
       const hasValidJustif = Boolean(j?.justification?.trim() && j?.sourceRef?.trim());
@@ -186,6 +217,7 @@ export function computePhaseAndAnnualBooks(params: {
           remainingInterval: null,
           surplusInterval: null,
           validEntriesCount: 0,
+          provenanceQualified: false,
         };
       } else {
         phaseResults[code] = {
@@ -196,22 +228,9 @@ export function computePhaseAndAnnualBooks(params: {
           remainingInterval: { low: 0, high: 0 },
           surplusInterval: { low: 0, high: 0 },
           validEntriesCount: phaseEntries.length,
+          provenanceQualified: true,
         };
       }
-      continue;
-    }
-
-    const allValid = phaseEntries.every((e) => validateBookBEntry(e).valid);
-    if (!allValid) {
-      phaseResults[code] = {
-        phaseCode: code,
-        phaseNeedKgPerHa: phaseNeed,
-        status: "INCONNU_BLOQUE",
-        diagnostic: "ENTREE_LIVRE_B_INVALIDE",
-        remainingInterval: null,
-        surplusInterval: null,
-        validEntriesCount: 0,
-      };
       continue;
     }
 
@@ -230,18 +249,37 @@ export function computePhaseAndAnnualBooks(params: {
       bookCReservesMeasured: false,
     });
 
+    const prov = phaseNeedProvenance[code];
+    const provenanceQualified = Boolean(
+      hasAnnualRef &&
+      prov?.sourceRef?.trim() &&
+      prov?.referenceId?.trim() === annualNeedReferenceId?.trim() &&
+      prov?.observedStageValidated === true
+    );
+
+    const effectiveStatus: LedgerStatus =
+      res.status === "BILAN_QUALIFIE" && !provenanceQualified
+        ? "SIMULATION_MANUELLE"
+        : res.status;
+
+    const effectiveDiag =
+      res.status === "BILAN_QUALIFIE" && !provenanceQualified
+        ? "SIMULATION_NON_QUALIFIEE_SANS_DECISION"
+        : res.diagnostic;
+
     phaseResults[code] = {
       phaseCode: code,
       phaseNeedKgPerHa: phaseNeed,
-      status: res.status,
-      diagnostic: res.diagnostic,
+      status: effectiveStatus,
+      diagnostic: effectiveDiag,
       remainingInterval: res.remainingInterval,
       surplusInterval: res.surplusInterval,
       validEntriesCount: phaseEntries.length,
+      provenanceQualified,
     };
   }
 
-  // 4. Agrégation annuelle : uniquement si aucune erreur globale, modèle annuel qualifié, TOUTES les phases attendues réconciliées et complètes
+  // 4. Agrégation annuelle
   if (blockedByConflict || globalError || missingAnnualModel || allTargetCodes.length === 0) {
     return {
       annualNeedKgPerHa,
@@ -256,6 +294,7 @@ export function computePhaseAndAnnualBooks(params: {
       remainingInterval: null,
       surplusInterval: null,
       phaseResults,
+      provenanceQualified: false,
     };
   }
 
@@ -270,6 +309,7 @@ export function computePhaseAndAnnualBooks(params: {
       remainingInterval: null,
       surplusInterval: null,
       phaseResults,
+      provenanceQualified: false,
     };
   }
 
@@ -282,13 +322,27 @@ export function computePhaseAndAnnualBooks(params: {
       remainingInterval: null,
       surplusInterval: null,
       phaseResults,
+      provenanceQualified: false,
     };
   }
 
+  const allProvenanceQualified = hasAnnualRef && allTargetCodes.every((c) => phaseResults[c].provenanceQualified);
   const remLow = allTargetCodes.reduce((s, c) => s + phaseResults[c].remainingInterval!.low, 0);
   const remHigh = allTargetCodes.reduce((s, c) => s + phaseResults[c].remainingInterval!.high, 0);
   const surLow = allTargetCodes.reduce((s, c) => s + (phaseResults[c].surplusInterval?.low ?? 0), 0);
   const surHigh = allTargetCodes.reduce((s, c) => s + (phaseResults[c].surplusInterval?.high ?? 0), 0);
+
+  if (!allProvenanceQualified) {
+    return {
+      annualNeedKgPerHa,
+      status: "SIMULATION_MANUELLE",
+      diagnostic: "SIMULATION_NON_QUALIFIEE_SANS_DECISION",
+      remainingInterval: { low: remLow, high: remHigh },
+      surplusInterval: { low: surLow, high: surHigh },
+      phaseResults,
+      provenanceQualified: false,
+    };
+  }
 
   return {
     annualNeedKgPerHa,
@@ -307,5 +361,6 @@ export function computePhaseAndAnnualBooks(params: {
     remainingInterval: { low: remLow, high: remHigh },
     surplusInterval: { low: surLow, high: surHigh },
     phaseResults,
+    provenanceQualified: true,
   };
 }
