@@ -31,6 +31,7 @@ import {
   evaluateBbchContext,
   evaluateFaoWaterQuality,
   type CropScale,
+  type IrrigationMode,
 } from "@/lib/va-r001-catalog";
 import {
   buildSafePrefillFromExisting,
@@ -63,10 +64,10 @@ export function BesoinsModule({parcel,canEdit,onNavigate}:Props) {
   const organic=useModuleRecords<Record<string,unknown>>(parcel.id,"amendement");
   const [year,setYear]=useState(new Date().getFullYear());
   const [element,setElement]=useState<Element>("K");
-
-  const [draft,setDraft]=useState<ParcelNeedsDraft|null>(()=>loadNeedsDraft(parcel.id,new Date().getFullYear()));
-  // Étape 1 : Fiche parcelle & secteur
   const [sectorInput,setSectorInput]=useState<string>("S1");
+
+  const [draft,setDraft]=useState<ParcelNeedsDraft|null>(()=>loadNeedsDraft(parcel.id,new Date().getFullYear(),undefined,"S1"));
+  // Étape 1 : Fiche parcelle & secteur
   const [cultivarInput,setCultivarInput]=useState<string>("");
   const [rootstockInput,setRootstockInput]=useState<string>("");
   const [areaInput,setAreaInput]=useState<string>("");
@@ -81,7 +82,8 @@ export function BesoinsModule({parcel,canEdit,onNavigate}:Props) {
   const [bbchInput,setBbchInput]=useState<string>("");
   const [stageProofInput,setStageProofInput]=useState<string>("");
   const [waterStressObserved,setWaterStressObserved]=useState<boolean>(false);
-  // Étape 3 & 4 : Preuves eau & sol
+  // Étape 3 & 4 : Preuves eau & sol (aucun mode, méthode ou date inventés)
+  const [irrigationMode,setIrrigationMode]=useState<IrrigationMode>("inconnu");
   const [waterVolInput,setWaterVolInput]=useState<string>("");
   const [waterCaInput,setWaterCaInput]=useState<string>("");
   const [waterMgInput,setWaterMgInput]=useState<string>("");
@@ -90,6 +92,9 @@ export function BesoinsModule({parcel,canEdit,onNavigate}:Props) {
   const [waterEcInput,setWaterEcInput]=useState<string>("");
   const [waterProofInput,setWaterProofInput]=useState<string>("");
   const [soilPhInput,setSoilPhInput]=useState<string>("");
+  const [soilPhMethod,setSoilPhMethod]=useState<"inconnue"|"1:1_eau"|"1:5_eau">("inconnue");
+  const [soilReceptionInput,setSoilReceptionInput]=useState<string>("");
+  const [soilReleaseInput,setSoilReleaseInput]=useState<string>("");
   const [soilProofInput,setSoilProofInput]=useState<string>("");
   const [soilMethodConfirmed,setSoilMethodConfirmed]=useState<boolean>(false);
   const [soilHorizonDocumented,setSoilHorizonDocumented]=useState<boolean>(false);
@@ -105,10 +110,9 @@ export function BesoinsModule({parcel,canEdit,onNavigate}:Props) {
   const safePrefillResult=useMemo(()=>buildSafePrefillFromExisting({soilRecords:existingSoil,waterRecords:existingWater}),[existingSoil,existingWater]);
 
   useEffect(()=>{
-    const loaded=loadNeedsDraft(parcel.id,year);
+    const loaded=loadNeedsDraft(parcel.id,year,undefined,sectorInput);
     const pf=safePrefillResult.prefill;
     setDraft(loaded);
-    setSectorInput(loaded?.sectorId??"S1");
     setCultivarInput(loaded?.cultivar??"");
     setRootstockInput(loaded?.rootstock??"");
     setAreaInput(loaded?.validatedAreaHa!=null?String(loaded.validatedAreaHa):"");
@@ -123,6 +127,7 @@ export function BesoinsModule({parcel,canEdit,onNavigate}:Props) {
     setBbchInput(loaded?.observedBbch??"");
     setStageProofInput(loaded?.observedProofRef??"");
     setWaterStressObserved(Boolean(loaded?.waterStressObserved));
+    setIrrigationMode(loaded?.irrigationMode??"inconnu");
     setWaterVolInput(loaded?.waterVolumeM3!=null?String(loaded.waterVolumeM3):"");
     setWaterCaInput(loaded?.waterCaMgL!=null?String(loaded.waterCaMgL):(pf?.waterCaMgL!=null?String(pf.waterCaMgL):""));
     setWaterMgInput(loaded?.waterMgMgL!=null?String(loaded.waterMgMgL):(pf?.waterMgMgL!=null?String(pf.waterMgMgL):""));
@@ -131,11 +136,14 @@ export function BesoinsModule({parcel,canEdit,onNavigate}:Props) {
     setWaterEcInput(loaded?.waterEcDsM!=null?String(loaded.waterEcDsM):(pf?.waterEcDsM!=null?String(pf.waterEcDsM):""));
     setWaterProofInput(loaded?.waterProofRef??pf?.waterProofRef??"");
     setSoilPhInput(loaded?.soilPh!=null?String(loaded.soilPh):(pf?.soilPh!=null?String(pf.soilPh):""));
+    setSoilPhMethod(loaded?.soilPhMethod??"inconnue");
+    setSoilReceptionInput(loaded?.soilReceptionDate??"");
+    setSoilReleaseInput(loaded?.soilReleaseDate??"");
     setSoilProofInput(loaded?.soilLabProofRef??pf?.soilLabProofRef??"");
     setSoilMethodConfirmed(Boolean(loaded?.soilMethodConfirmed));
     setSoilHorizonDocumented(Boolean(loaded?.soilHorizonDocumented));
     setDraftFeedback(null);
-  },[parcel.id,year,element,safePrefillResult.prefill]);
+  },[parcel.id,year,element,sectorInput,safePrefillResult.prefill]);
 
   const qualifiedData=useMemo(()=>draftToQualifiedNeedsData(draft,element),[draft,element]);
   const view=useMemo(()=>buildNeedsView({...parcel,info:{...parcel.info}},year,element,qualifiedData),[parcel,year,element,qualifiedData]);
@@ -187,13 +195,14 @@ export function BesoinsModule({parcel,canEdit,onNavigate}:Props) {
     waterStressObserved:Boolean(draft?.waterStressObserved),
   }),[draft?.soilPh,waterSar?.sar,draft?.waterEcDsM,draft?.waterClMgL,draft?.waterNaMgL,draft?.waterStressObserved]);
 
+  // Aucun mode d'irrigation supposé : utilise explicitement draft.irrigationMode (défaut "inconnu")
   const faoWater=useMemo(()=>evaluateFaoWaterQuality({
     ecwDsM:draft?.waterEcDsM??null,
     sar:waterSar?.sar??null,
     clMgL:draft?.waterClMgL??null,
     naMgL:draft?.waterNaMgL??null,
-    mode:"goutte_a_goutte",
-  }),[draft?.waterEcDsM,waterSar?.sar,draft?.waterClMgL,draft?.waterNaMgL]);
+    mode:draft?.irrigationMode??"inconnu",
+  }),[draft?.waterEcDsM,waterSar?.sar,draft?.waterClMgL,draft?.waterNaMgL,draft?.irrigationMode]);
 
   const bbchCheck=useMemo(()=>{
     if(!draft?.observedStageCode||!draft?.observedBbch)return null;
@@ -203,21 +212,23 @@ export function BesoinsModule({parcel,canEdit,onNavigate}:Props) {
     return evaluateBbchContext({crop:parcel.type as CropScale,currentPhaseCode:draft.observedStageCode,bbchCode:digits});
   },[parcel.type,draft?.observedStageCode,draft?.observedBbch]);
 
-  const phCheck=useMemo(()=>classifyUsdaSoilPh(draft?.soilPh??null,draft?.soilMethodConfirmed?"1:1_eau":"inconnue"),[draft?.soilPh,draft?.soilMethodConfirmed]);
+  // Aucune méthode pH supposée : utilise explicitement draft.soilPhMethod (défaut "inconnue")
+  const phCheck=useMemo(()=>classifyUsdaSoilPh(draft?.soilPh??null,draft?.soilPhMethod??"inconnue"),[draft?.soilPh,draft?.soilPhMethod]);
 
+  // Aucune date labo inventée : utilise explicitement draft.soilReceptionDate & draft.soilReleaseDate
   const labCheck=useMemo(()=>{
     if(!draft?.soilLabProofRef)return null;
     return validateLabSample({
       canonicalParcelId:parcel.id,
       labLabel:draft.soilLabProofRef,
-      receptionDateIso:draft.observedStageDate||"2026-01-01",
-      releaseDateIso:draft.observedStageDate||"2026-01-01",
+      receptionDateIso:draft.soilReceptionDate??"",
+      releaseDateIso:draft.soilReleaseDate??"",
       ecMethodConfirmed:Boolean(draft.soilMethodConfirmed),
       horizonDocumented:Boolean(draft.soilHorizonDocumented),
       unitsConfirmed:Boolean(draft.soilMethodConfirmed),
       proofId:draft.soilLabProofRef,
     });
-  },[parcel.id,draft?.soilLabProofRef,draft?.observedStageDate,draft?.soilMethodConfirmed,draft?.soilHorizonDocumented]);
+  },[parcel.id,draft?.soilLabProofRef,draft?.soilReceptionDate,draft?.soilReleaseDate,draft?.soilMethodConfirmed,draft?.soilHorizonDocumented]);
 
   const compostCheck=useMemo(()=>evaluateCompostContribution({
     state:"prepare",
@@ -247,13 +258,26 @@ export function BesoinsModule({parcel,canEdit,onNavigate}:Props) {
     hasValidatedTargetYield:view.targetYield!==null,
   }),[draft,hasValidObservedStage,hasValidatedWaterVolume,hasValidatedSoilLab,view.rows,view.targetYield]);
 
+  // Vrai registre de contributions Livre B par unité (parcelle × secteur × élément)
+  const bookBItems=useMemo(()=>{
+    const list=draft?.contributionsByElement?.[element]??[];
+    return list.map(c=>({
+      key:c.key,
+      sourceType:c.sourceType,
+      label:c.label,
+      interval:{low:c.low,high:c.high},
+      qualified:Boolean(c.qualified&&c.proofRef.trim()),
+      isInternalRemobilization:Boolean(c.isInternalRemobilization),
+    }));
+  },[draft?.contributionsByElement,element]);
+
   const fourBooks=useMemo(()=>computeFourBooksBalance({
-    bookAExternalNeed:view.annualNeed!=null?{low:view.annualNeed,high:view.annualNeed}:null,
+    bookAExternalNeed:safePrefillResult.blockedByConflict?null:(view.annualNeed!=null?{low:view.annualNeed,high:view.annualNeed}:null),
     bookAOfferAlreadyExternalAbsorption:true,
     requiredSources:["eau","sol","fertilisant"],
-    bookBContributions:[],
+    bookBContributions:safePrefillResult.blockedByConflict?[]:bookBItems,
     bookCReservesMeasured:false,
-  }),[view.annualNeed]);
+  }),[view.annualNeed,bookBItems,safePrefillResult.blockedByConflict]);
 
   const onSaveDraft=()=>{
     if(!canEdit)return;
@@ -308,6 +332,7 @@ export function BesoinsModule({parcel,canEdit,onNavigate}:Props) {
       observedBbch:bbchInput.trim(),
       observedProofRef:stageProofInput.trim(),
       waterStressObserved,
+      irrigationMode,
       waterVolumeM3:parseNullableNumber(waterVolInput),
       waterCaMgL:parseNullableNumber(waterCaInput),
       waterMgMgL:parseNullableNumber(waterMgInput),
@@ -316,9 +341,13 @@ export function BesoinsModule({parcel,canEdit,onNavigate}:Props) {
       waterEcDsM:parseNullableNumber(waterEcInput),
       waterProofRef:waterProofInput.trim(),
       soilPh:parseNullableNumber(soilPhInput),
+      soilPhMethod,
+      soilReceptionDate:soilReceptionInput.trim(),
+      soilReleaseDate:soilReleaseInput.trim(),
       soilLabProofRef:soilProofInput.trim(),
       soilMethodConfirmed,
       soilHorizonDocumented,
+      contributionsByElement:draft?.contributionsByElement??{},
       revisionHistory:[
         ...(draft?.revisionHistory??[]).slice(-9),
         {version:nextVersion,updatedAt:nowIso,summary:`Secteur ${sectorInput.trim()||"S1"} · ${element} · ${missingProofs.length} preuve(s) manquante(s)`},
@@ -338,13 +367,15 @@ export function BesoinsModule({parcel,canEdit,onNavigate}:Props) {
       element,
       draft,
       viewSummary:{
-        status:view.status,
+        status:safePrefillResult.blockedByConflict?"BLOQUE_CONFLIT":view.status,
         annualNeedKgPerHa:view.annualNeed,
         totalParcelNeedKg,
         targetKgPerTree,
         candidateDensities,
         waterSar:waterSar?.sar??null,
-        fourBooksStatus:fourBooks.status,
+        fourBooksStatus:safePrefillResult.blockedByConflict?"INCONNU_BLOQUE":fourBooks.status,
+        fourBooksDiagnostic:safePrefillResult.blockedByConflict?"BLOQUE_CONFLIT":fourBooks.diagnostic,
+        remainingInterval:safePrefillResult.blockedByConflict?null:fourBooks.remainingInterval,
         missingProofsCount:missingProofs.length,
         reasons:view.reasons,
       },
@@ -529,9 +560,9 @@ export function BesoinsModule({parcel,canEdit,onNavigate}:Props) {
         </div>
         <div className="grid grid-cols-2 gap-2 text-xs">
           <div className="rounded border p-2"><b>A. Besoin externe</b> : {text(view.annualNeed)} kg/ha</div>
-          <div className="rounded border p-2"><b>B. Offre assimilable</b> : {fourBooks.status==="INCONNU_BLOQUE"?"Incomplète / bloquée":"Qualifiée"}</div>
+          <div className="rounded border p-2"><b>B. Offre assimilable</b> : {fourBooks.status==="INCONNU_BLOQUE"?"Incomplète / bloquée":`${bookBItems.length} source(s) qualifiée(s)`}</div>
           <div className="rounded border p-2"><b>C. Réserves internes</b> : {fourBooks.reservesStatus}</div>
-          <div className="rounded border p-2"><b>D. Bilan &amp; diagnostic</b> : {fourBooks.diagnostic} (aucune dose)</div>
+          <div className="rounded border p-2"><b>D. Bilan &amp; reste</b> : {fourBooks.remainingInterval?`[${fourBooks.remainingInterval.low}, ${fourBooks.remainingInterval.high}] kg/ha (${fourBooks.diagnostic})`:`${fourBooks.diagnostic} (bloqué · aucune dose)`}</div>
         </div>
         {showMissingProofs&&(
           <div className="rounded border bg-muted/40 p-2 text-xs space-y-1">

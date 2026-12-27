@@ -78,7 +78,7 @@ describe("AG-BESOINS-003 — Rendu réel de BesoinsModule (Ingénieur vs Exécut
       campaignYear: year,
       updatedAt: "2026-12-27T16:00:00.000Z",
       version: 2,
-      sectorId: "S1-Chemlel",
+      sectorId: "S1",
       cultivar: "Chemlel",
       rootstock: "",
       validatedAreaHa: 2,
