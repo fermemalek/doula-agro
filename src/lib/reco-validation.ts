@@ -637,7 +637,9 @@ export async function validateRecommendationAndPurchases({
   }
   if (String(reco.kind) === "irrigation") {
     const explicitIds = Array.isArray(reco.parcel_ids) ? [...new Set(reco.parcel_ids)] : [];
-    if (!explicitIds.length || explicitIds.some(id => !targetParcels.some(p => p.id === id))) {
+    const targetIds = new Set(targetParcels.map(p => p.id));
+    if (!explicitIds.length || targetIds.size !== targetParcels.length ||
+        targetIds.size !== explicitIds.length || explicitIds.some(id => !targetIds.has(id))) {
       throw new Error("Irrigation : sélectionner explicitement des parcelles valides.");
     }
     const rawDuration = options.customPureIrrigationTime || program.pureIrrigationTime || program.duration || program.irrigationTime || payload.duration;
