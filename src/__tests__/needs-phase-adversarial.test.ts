@@ -95,4 +95,75 @@ describe("Contre-recette adversariale AG-BESOINS-003 (3 négatifs + positif A40/
     expect(res.status).toBe("BILAN_QUALIFIE");
     expect(res.remainingInterval).toEqual({ low: 30, high: 50 });
   });
+
+  it("Contre-test 1 : expectedPhaseCodes=['A','B'] avec phaseNeeds={A:100} (B absente) -> INCONNU_BLOQUE", () => {
+    const res = computePhaseAndAnnualBooks({
+      annualNeedKgPerHa: 100,
+      phaseNeeds: { A: 100 },
+      expectedPhaseCodes: ["A", "B"],
+      blockedByConflict: false,
+      entries: [
+        makeEntry({ key: "e1", phaseCode: "A", sourceType: "eau", proofRef: "E1", dateOrLot: "D1" }),
+        makeEntry({ key: "s1", phaseCode: "A", sourceType: "sol", proofRef: "S1", dateOrLot: "D2" }),
+        makeEntry({ key: "f1", phaseCode: "A", sourceType: "fertilisant", proofRef: "F1", dateOrLot: "D3" }),
+      ],
+    });
+    expect(res.status).toBe("INCONNU_BLOQUE");
+    expect(res.phaseResults.B.status).toBe("INCONNU_BLOQUE");
+    expect(res.phaseResults.B.diagnostic).toBe("PHASE_ATTENDUE_MANQUANTE");
+  });
+
+  it("Contre-test 2 : expectedPhaseCodes=['A','B'] avec phaseNeeds={A:100, X:0} (X hors calendrier) -> INCONNU_BLOQUE", () => {
+    const res = computePhaseAndAnnualBooks({
+      annualNeedKgPerHa: 100,
+      phaseNeeds: { A: 100, X: 0 },
+      expectedPhaseCodes: ["A", "B"],
+      blockedByConflict: false,
+      entries: [
+        makeEntry({ key: "e1", phaseCode: "A", sourceType: "eau", proofRef: "E1", dateOrLot: "D1" }),
+        makeEntry({ key: "s1", phaseCode: "A", sourceType: "sol", proofRef: "S1", dateOrLot: "D2" }),
+        makeEntry({ key: "f1", phaseCode: "A", sourceType: "fertilisant", proofRef: "F1", dateOrLot: "D3" }),
+      ],
+    });
+    expect(res.status).toBe("INCONNU_BLOQUE");
+    expect(res.diagnostic).toBe("PHASE_BESOIN_HORS_CALENDRIER");
+  });
+
+  it("Contre-test 3 : expectedPhaseCodes=['A','B'] avec phaseNeeds={A:100, B:0} (zéro non justifié) -> INCONNU_BLOQUE", () => {
+    const res = computePhaseAndAnnualBooks({
+      annualNeedKgPerHa: 100,
+      phaseNeeds: { A: 100, B: 0 },
+      expectedPhaseCodes: ["A", "B"],
+      blockedByConflict: false,
+      entries: [
+        makeEntry({ key: "e1", phaseCode: "A", sourceType: "eau", proofRef: "E1", dateOrLot: "D1" }),
+        makeEntry({ key: "s1", phaseCode: "A", sourceType: "sol", proofRef: "S1", dateOrLot: "D2" }),
+        makeEntry({ key: "f1", phaseCode: "A", sourceType: "fertilisant", proofRef: "F1", dateOrLot: "D3" }),
+      ],
+    });
+    expect(res.status).toBe("INCONNU_BLOQUE");
+    expect(res.phaseResults.B.status).toBe("INCONNU_BLOQUE");
+    expect(res.phaseResults.B.diagnostic).toBe("BESOIN_PHASE_ZERO_NON_JUSTIFIE");
+  });
+
+  it("Vrai positif calendrier complet ['A','B'] avec besoin de phase B=0 justifié et sourcé -> BILAN_QUALIFIE", () => {
+    const res = computePhaseAndAnnualBooks({
+      annualNeedKgPerHa: 100,
+      phaseNeeds: { A: 100, B: 0 },
+      expectedPhaseCodes: ["A", "B"],
+      justifiedZeroPhaseNeeds: {
+        B: { justification: "Repos végétatif complet constaté, absorption nulle documentée", sourceRef: "OBS-VA-2027" },
+      },
+      blockedByConflict: false,
+      entries: [
+        makeEntry({ key: "e1", phaseCode: "A", sourceType: "eau", grossValue: 15, low: 10, high: 15, proofRef: "E1", dateOrLot: "D1" }),
+        makeEntry({ key: "s1", phaseCode: "A", sourceType: "sol", grossValue: 20, low: 15, high: 20, proofRef: "S1", dateOrLot: "D2" }),
+        makeEntry({ key: "f1", phaseCode: "A", sourceType: "fertilisant", grossValue: 40, low: 25, high: 35, proofRef: "F1", dateOrLot: "D3" }),
+      ],
+    });
+    expect(res.phaseResults.B.status).toBe("EQUILIBRE_CONDITIONNEL");
+    expect(res.phaseResults.B.diagnostic).toBe("BESOIN_PHASE_ZERO_JUSTIFIE");
+    expect(res.status).toBe("BILAN_QUALIFIE");
+    expect(res.remainingInterval).toEqual({ low: 30, high: 50 });
+  });
 });

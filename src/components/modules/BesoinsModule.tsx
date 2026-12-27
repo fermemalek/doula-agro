@@ -109,6 +109,7 @@ export function BesoinsModule({parcel,canEdit,onNavigate}:Props) {
   // Registre interactif Livre B (secteur × phase × élément)
   const [bookBEntries,setBookBEntries]=useState<DraftBookBContribution[]>(()=>draft?.contributionsByElement?.[element]??[]);
   const [phaseNeeds,setPhaseNeeds]=useState<Record<string,number>>(()=>draft?.phaseNeedsByElement?.[element]??{});
+  const [justifiedZeroPhaseNeeds,setJustifiedZeroPhaseNeeds]=useState<Record<string,{justification:string;sourceRef:string}>>(()=>draft?.justifiedZeroPhaseNeedsByElement?.[element]??{});
   const [selectedPhaseCode,setSelectedPhaseCode]=useState<string>("ALL");
   const [bPhaseInput,setBPhaseInput]=useState<string>("OL1");
   const [bPhaseNeedInput,setBPhaseNeedInput]=useState<string>("");
@@ -163,6 +164,7 @@ export function BesoinsModule({parcel,canEdit,onNavigate}:Props) {
     setSoilHorizonDocumented(Boolean(loaded?.soilHorizonDocumented));
     setBookBEntries(loaded?.contributionsByElement?.[element]??[]);
     setPhaseNeeds(loaded?.phaseNeedsByElement?.[element]??{});
+    setJustifiedZeroPhaseNeeds(loaded?.justifiedZeroPhaseNeedsByElement?.[element]??{});
     setDraftFeedback(null);
   },[parcel.id,year,element,sectorInput,safePrefillResult.prefill]);
 
@@ -286,8 +288,9 @@ export function BesoinsModule({parcel,canEdit,onNavigate}:Props) {
     entries:bookBEntries,
     blockedByConflict:safePrefillResult.blockedByConflict,
     expectedPhaseCodes:view.rows.map(r=>r.code),
+    justifiedZeroPhaseNeeds,
     requiredSources:["eau","sol","fertilisant"],
-  }),[view.annualNeed,phaseNeeds,bookBEntries,safePrefillResult.blockedByConflict,view.rows]);
+  }),[view.annualNeed,phaseNeeds,bookBEntries,safePrefillResult.blockedByConflict,view.rows,justifiedZeroPhaseNeeds]);
 
   const activeBookView=useMemo(()=>{
     if(selectedPhaseCode==="ALL"){
@@ -329,9 +332,18 @@ export function BesoinsModule({parcel,canEdit,onNavigate}:Props) {
   const onSetPhaseNeed=()=>{
     if(!canEdit)return;
     const val=parseNullableNumber(bPhaseNeedInput);
-    if(val===null||val<=0){
-      setDraftFeedback("Besoin de phase invalide (doit être > 0).");
+    if(val===null||val<0){
+      setDraftFeedback("Besoin de phase invalide (doit être >= 0).");
       return;
+    }
+    if(val===0){
+      const justif=bZeroJustifInput.trim();
+      const src=sourceInput.trim();
+      if(!justif||!src){
+        setDraftFeedback("Besoin de phase à 0 refusé : renseignez la justification zéro et la référence/preuve unité.");
+        return;
+      }
+      setJustifiedZeroPhaseNeeds(prev=>({...prev,[bPhaseInput]:{justification:justif,sourceRef:src}}));
     }
     setPhaseNeeds(prev=>({...prev,[bPhaseInput]:val}));
     setBPhaseNeedInput("");
@@ -421,6 +433,10 @@ export function BesoinsModule({parcel,canEdit,onNavigate}:Props) {
       phaseNeedsByElement:{
         ...(draft?.phaseNeedsByElement??{}),
         [element]:phaseNeeds,
+      },
+      justifiedZeroPhaseNeedsByElement:{
+        ...(draft?.justifiedZeroPhaseNeedsByElement??{}),
+        [element]:justifiedZeroPhaseNeeds,
       },
       contextNote:"",
       contextValidated,

@@ -63,7 +63,15 @@ describe("Recette fonctionnelle AG-BESOINS-003 — Livre B réel, blocage confli
       liveTreesCount: 450,
       targetYieldTHa: 6,
       annualNeedKgElementPerHa: { K: 100 },
-      phaseNeedsByElement: { K: { OL1: 100 } },
+      phaseNeedsByElement: { K: { OL1: 100, OL2: 0, OL3: 0, OL4: 0, OL5: 0 } },
+      justifiedZeroPhaseNeedsByElement: {
+        K: {
+          OL2: { justification: "Hors fenêtre synthétique", sourceRef: "RELEVE-SYNTH-2027" },
+          OL3: { justification: "Hors fenêtre synthétique", sourceRef: "RELEVE-SYNTH-2027" },
+          OL4: { justification: "Hors fenêtre synthétique", sourceRef: "RELEVE-SYNTH-2027" },
+          OL5: { justification: "Hors fenêtre synthétique", sourceRef: "RELEVE-SYNTH-2027" },
+        },
+      },
       contextNote: "Synthétique complet",
       contextValidated: true,
       sourceRef: "RELEVE-SYNTH-2027",

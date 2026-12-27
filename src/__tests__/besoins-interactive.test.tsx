@@ -55,6 +55,14 @@ describe("Interaction réelle BesoinsModule — Recette par phase A40/B60 et agr
     fireEvent.change(screen.getByLabelText("Besoin de la phase"), { target: { value: "60" } });
     fireEvent.click(screen.getByText("Fixer"));
 
+    for (const pZero of ["OL3", "OL4", "OL5"]) {
+      fireEvent.change(screen.getByLabelText("Phase Livre B"), { target: { value: pZero } });
+      fireEvent.change(screen.getByLabelText("Justification zéro Livre B"), { target: { value: "Phase hors campagne de test synthétique" } });
+      fireEvent.change(screen.getByLabelText("Besoin de la phase"), { target: { value: "0" } });
+      fireEvent.click(screen.getByText("Fixer"));
+    }
+    fireEvent.change(screen.getByLabelText("Justification zéro Livre B"), { target: { value: "" } });
+
     const addContrib = (phase: string, source: string, gross: string, low: string, high: string, proof: string, dateLot: string) => {
       fireEvent.change(screen.getByLabelText("Phase Livre B"), { target: { value: phase } });
       fireEvent.change(screen.getByLabelText("Source Livre B"), { target: { value: source } });
@@ -113,7 +121,7 @@ describe("Interaction réelle BesoinsModule — Recette par phase A40/B60 et agr
     const rawSaved = localStorage.getItem(`doula-needs-draft-v1:p3:${new Date().getFullYear()}`);
     expect(rawSaved).toBeTruthy();
     const parsedSaved = JSON.parse(rawSaved!);
-    expect(parsedSaved.phaseNeedsByElement.K).toEqual({ OL1: 40, OL2: 60 });
+    expect(parsedSaved.phaseNeedsByElement.K).toEqual({ OL1: 40, OL2: 60, OL3: 0, OL4: 0, OL5: 0 });
     expect(parsedSaved.contributionsByElement.K.length).toBe(6);
 
     fireEvent.change(screen.getByLabelText("Secteur homogène"), { target: { value: "S2-Ferkani" } });
