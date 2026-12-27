@@ -38,6 +38,7 @@ import {
   extractExistingWaterRecords,
   summarizeExistingInputs,
 } from "@/lib/needs-existing-records";
+import { EAU_DEFAULT, SOL_PAR_PARCELLE } from "@/data/analyses";
 
 type TargetTab = "info" | "plan" | "prevision" | "analyses" | "amendement" | "fertilisation" | "irrigation" | "pulverisation";
 type Props = { parcel: Parcel; canEdit: boolean; onNavigate: (tab:TargetTab)=>void };
@@ -98,8 +99,8 @@ export function BesoinsModule({parcel,canEdit,onNavigate}:Props) {
   const [showMissingProofs,setShowMissingProofs]=useState<boolean>(false);
   const [showSecondaryRefs,setShowSecondaryRefs]=useState<boolean>(false);
 
-  const existingSoil=useMemo(()=>extractExistingSoilRecords(parcel.id,soil),[parcel.id,soil]);
-  const existingWater=useMemo(()=>extractExistingWaterRecords(waterLab),[waterLab]);
+  const existingSoil=useMemo(()=>extractExistingSoilRecords(parcel.id,soil,SOL_PAR_PARCELLE[parcel.id]??null),[parcel.id,soil]);
+  const existingWater=useMemo(()=>extractExistingWaterRecords(waterLab,EAU_DEFAULT),[waterLab]);
   const existingInputs=useMemo(()=>summarizeExistingInputs({fertilisation:fert,irrigation:water,amendement:organic}),[fert,water,organic]);
   const safePrefillResult=useMemo(()=>buildSafePrefillFromExisting({soilRecords:existingSoil,waterRecords:existingWater}),[existingSoil,existingWater]);
 
@@ -395,8 +396,8 @@ export function BesoinsModule({parcel,canEdit,onNavigate}:Props) {
               <p className="text-muted-foreground">Statut : INCONNU (aucune analyse sol rattachée sur cette parcelle)</p>
             ):existingSoil.map(s=>(
               <div key={s.id} className="rounded bg-muted/30 p-1.5 space-y-0.5">
-                <p><b>{s.source}</b> · {s.date} · <span className="font-semibold">{s.status}</span></p>
-                <p className="text-muted-foreground">Méthode : {s.method} · pH {text(s.ph)} · CE {text(s.ce)} · Calc. actif {text(s.calcaireActif)}% · K {text(s.potassium)} · CEC {text(s.cec)}</p>
+                <p><b>{s.source}</b> · {s.dateRaw??"Date inconnue"} · <span className="font-semibold">{s.status}</span></p>
+                <p className="text-muted-foreground">Méthode : {s.method??"Non précisée"} · pH {text(s.ph)} · CE {text(s.ceRaw)}{s.ceUnit?` ${s.ceUnit}`:""} · Calc. actif {text(s.calcaireActif)}% · K {text(s.potassium)} · CEC {text(s.cec)}</p>
                 {s.conclusion&&<p className="text-muted-foreground">Conclusion : {s.conclusion}</p>}
                 {s.conflictReasons.length>0&&<p className="text-destructive font-medium">Conflit bloquant : {s.conflictReasons.join(", ")}</p>}
               </div>
@@ -408,8 +409,8 @@ export function BesoinsModule({parcel,canEdit,onNavigate}:Props) {
               <p className="text-muted-foreground">Statut : INCONNU (aucune analyse eau rattachée sur cette parcelle)</p>
             ):existingWater.map(w=>(
               <div key={w.id} className="rounded bg-muted/30 p-1.5 space-y-0.5">
-                <p><b>{w.source}</b> · {w.date} · <span className="font-semibold">{w.status}</span></p>
-                <p className="text-muted-foreground">Méthode : {w.method} · pH {text(w.ph)} · ECw {text(w.ce)} · Ca {text(w.ca)} · Mg {text(w.mg)} · Na {text(w.na)} · Cl {text(w.cl)}</p>
+                <p><b>{w.source}</b> · {w.dateRaw??"Date inconnue"} · <span className="font-semibold">{w.status}</span></p>
+                <p className="text-muted-foreground">Méthode : {w.method??"Non précisée"} · pH {text(w.ph)} · ECw {text(w.ecwDsM)} (brut {text(w.ceRaw)}{w.ceUnit?` ${w.ceUnit}`:""}) · Ca {text(w.ca)} · Mg {text(w.mg)} · Na {text(w.na)} · Cl {text(w.cl)}</p>
                 {w.conclusion&&<p className="text-muted-foreground">Conclusion : {w.conclusion}</p>}
                 {w.conflictReasons.length>0&&<p className="text-destructive font-medium">Conflit bloquant : {w.conflictReasons.join(", ")}</p>}
               </div>

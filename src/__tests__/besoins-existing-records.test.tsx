@@ -4,8 +4,11 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { BesoinsModule } from "../components/modules/BesoinsModule";
 import {
   buildSafePrefillFromExisting,
+  convertCeToDsMByDeclaredUnit,
   extractExistingSoilRecords,
   extractExistingWaterRecords,
+  parseDateToIso,
+  parseLocaleNumber,
   summarizeExistingInputs,
 } from "../lib/needs-existing-records";
 import type { Parcel } from "../data/parcels";
@@ -34,7 +37,7 @@ const SYNTH_PARCEL: Parcel = {
   info: { surface: "3.5 ha", arbres: "610" },
 } as unknown as Parcel;
 
-describe("VA-RECTIF-LOCAL-001 — Réutilisation réelle des archives (données synthétiques distinctes)", () => {
+describe("VA-RECTIF-LOCAL-001 (contrôle final Bilal) — Cas synthétiques complets", () => {
   beforeEach(() => {
     mockRecordsByModule = {};
     const store = new Map<string, string>();
@@ -50,48 +53,7 @@ describe("VA-RECTIF-LOCAL-001 — Réutilisation réelle des archives (données 
     });
   });
 
-  it("affiche les vraies valeurs existantes (sol/eau/provenance/méthode/statut/conclusion) et préremplit sans ressaisie", () => {
-    mockRecordsByModule = {
-      "analyse-sol": [
-        {
-          id: "sol-synth-1",
-          date: "2026-02-14",
-          source: "Labo Synthétique A",
-          method: "ISO-SYNTH-1:5",
-          ph: 7.9,
-          ce: 410,
-          calcaireActif: 4.5,
-          potassium: 0.72,
-          cec: 11.4,
-          conclusion: "Salinité non préoccupante, surveillance ordinaire",
-          agroQualification: "A_VERIFIER",
-        },
-      ],
-      "analyse-eau": [
-        {
-          id: "eau-synth-1",
-          date: "2026-02-10",
-          source: "Forage Synthétique Nord",
-          method: "Bulletin Eau Synth",
-          ph: 7.3,
-          ce: 620,
-          ca: 55,
-          mg: 22,
-          na: 28,
-          cl: 64,
-          conclusion: "Eau adaptée à l'arboriculture",
-          agroQualification: "A_VERIFIER",
-        },
-      ],
-      fertilisation: [
-        { id: "f1", date: "2026-03-01", status: "execute", proofId: "BON-EXEC-99" },
-        { id: "f2", date: "2026-03-10", status: "prevu" },
-        { id: "f3", date: "2026-03-15", status: "execute" }, // sans preuve -> non qualifié
-      ],
-      irrigation: [{ id: "i1", date: "2026-03-05" }],
-      amendement: [],
-    };
-
+  it("1. Zéro archive mais données indicatives analyses.ts présentes -> ARCHIVE_INDICATIVE, jamais promues ni préremplies", () => {
     const html = renderToStaticMarkup(
       React.createElement(BesoinsModule, {
         parcel: SYNTH_PARCEL,
@@ -99,84 +61,112 @@ describe("VA-RECTIF-LOCAL-001 — Réutilisation réelle des archives (données 
         onNavigate: () => {},
       })
     );
+    expect(html).toContain("ARCHIVE_INDICATIVE");
+    expect(html).toContain("Référence préremplie analyses.ts");
+    expect(html).toContain("Archive indicative non reliée à la parcelle");
+    expect(html).not.toContain("Données déjà présentes (documenté / non qualifié — contrôle humain requis)");
 
-    expect(html).toContain("Labo Synthétique A");
-    expect(html).toContain("ISO-SYNTH-1:5");
-    expect(html).toContain("Salinité non préoccupante, surveillance ordinaire");
-    expect(html).toContain("Forage Synthétique Nord");
-    expect(html).toContain("Eau adaptée à l&#x27;arboriculture");
-    expect(html).toContain("DOCUMENTEE_NON_QUALIFIEE");
-    expect(html).toContain("Exécutés qualifiés (avec preuve) : <b>1</b>");
-    expect(html).toContain("Prévus / archives non prouvés : <b>2</b>");
-    expect(html).toContain("Données déjà présentes (documenté / non qualifié — contrôle humain requis)");
-
-    // Preuve de non-ressaisie via buildSafePrefillFromExisting
-    const soil = extractExistingSoilRecords("p3", mockRecordsByModule["analyse-sol"]);
-    const water = extractExistingWaterRecords(mockRecordsByModule["analyse-eau"]);
-    const prefillRes = buildSafePrefillFromExisting({ soilRecords: soil, waterRecords: water });
-    expect(prefillRes.blockedByConflict).toBe(false);
-    expect(prefillRes.prefill?.soilPh).toBe(7.9);
-    expect(prefillRes.prefill?.waterCaMgL).toBe(55);
-    expect(prefillRes.prefill?.waterEcDsM).toBe(0.62);
-  });
-
-  it("bloque le préremplissage et le recalcul en cas de conflit d'identité ou de dates inversées", () => {
-    const conflictParcel: Parcel = { ...SYNTH_PARCEL, id: "nablara", type: "nectarine" } as unknown as Parcel;
-    mockRecordsByModule = {
-      "analyse-sol": [
-        {
-          id: "sol-conflict-1",
-          date: "2026-05-10",
-          labLabel: "P5 RDX25",
-          receptionDate: "2026-05-10",
-          releaseDate: "2025-02-01",
-          ph: 8.1,
-        },
-      ],
-      "analyse-eau": [],
-      fertilisation: [],
-      irrigation: [],
-      amendement: [],
-    };
-
-    const html = renderToStaticMarkup(
+    // P5/P6 en conflit documentaire même en fallback indicatif
+    const p5Html = renderToStaticMarkup(
       React.createElement(BesoinsModule, {
-        parcel: conflictParcel,
+        parcel: { ...SYNTH_PARCEL, id: "nablara", type: "nectarine" } as unknown as Parcel,
         canEdit: true,
         onNavigate: () => {},
       })
     );
-
-    expect(html).toContain("CONFLIT_BLOQUE");
-    expect(html).toContain("BLOQUÉ (conflit d&#x27;identité/date — aucun recalcul)");
-    expect(html).not.toContain("Données déjà présentes (documenté / non qualifié");
-
-    const soil = extractExistingSoilRecords("nablara", mockRecordsByModule["analyse-sol"]);
-    const prefillRes = buildSafePrefillFromExisting({ soilRecords: soil, waterRecords: [] });
-    expect(prefillRes.blockedByConflict).toBe(true);
-    expect(prefillRes.prefill).toBeNull();
+    expect(p5Html).toContain("CONFLIT_BLOQUE");
   });
 
-  it("affiche INCONNU sur archives manquantes et distingue apport exécuté qualifié vs prévu", () => {
-    const html = renderToStaticMarkup(
-      React.createElement(BesoinsModule, {
-        parcel: SYNTH_PARCEL,
-        canEdit: false,
-        onNavigate: () => {},
-      })
-    );
-    expect(html).toContain("Statut : INCONNU (aucune analyse sol rattachée sur cette parcelle)");
-    expect(html).toContain("Statut : INCONNU (aucune analyse eau rattachée sur cette parcelle)");
+  it("2. Deux bulletins sol contradictoires -> blocage sans sélection arbitraire du 1er résultat", () => {
+    const soil = extractExistingSoilRecords("p3", [
+      { id: "s1", date: "14/02/2026", ph: "7,9", identityConfirmed: true, proofId: "P1", unitsConfirmed: true, ecMethodConfirmed: true },
+      { id: "s2", date: "20/02/2026", ph: "8,1", identityConfirmed: true, proofId: "P2", unitsConfirmed: true, ecMethodConfirmed: true },
+    ]);
+    const prefill = buildSafePrefillFromExisting({ soilRecords: soil, waterRecords: [] });
+    expect(prefill.blockedByConflict).toBe(true);
+    expect(prefill.reasons).toContain("VERSIONS_SOL_MULTIPLES_A_ARBITRER");
+    expect(prefill.prefill).toBeNull();
+  });
 
+  it("3. Eau source non reliée (linkedToParcel=false) -> ARCHIVE_INDICATIVE et pas de préremplissage", () => {
+    const water = extractExistingWaterRecords([
+      {
+        id: "w1",
+        date: "12/03/2026",
+        source: "Forage Synthétique",
+        method: "Bulletin",
+        ce: "620",
+        ceUnit: "µS/cm",
+        chlorure: "64",
+        bicarbonate: "140",
+        calcium: "55",
+        magnesium: "22",
+        linkedToParcel: false,
+        unitsConfirmed: true,
+        proofId: "W-1",
+      },
+    ]);
+    expect(water[0].status).toBe("ARCHIVE_INDICATIVE");
+    expect(water[0].cl).toBe(64);
+    expect(water[0].hco3).toBe(140);
+    expect(water[0].ecwDsM).toBe(0.62);
+    expect(buildSafePrefillFromExisting({ soilRecords: [], waterRecords: water }).prefill).toBeNull();
+  });
+
+  it("4. Dates / unités / méthode manquantes -> aucune date inventée, pas de conversion ECw sans unité déclarée", () => {
+    expect(convertCeToDsMByDeclaredUnit(620, null)).toBeNull();
+    expect(convertCeToDsMByDeclaredUnit(620, "µS/cm")).toBe(0.62);
+    expect(convertCeToDsMByDeclaredUnit(1.2, "dS/m")).toBe(1.2);
+
+    const soil = extractExistingSoilRecords("p3", [{ id: "s-nodate", ph: "7,8", agroQualification: "VALIDE" }]);
+    expect(soil[0].dateIso).toBeNull();
+    expect(soil[0].status).toBe("CONFLIT_BLOQUE");
+    expect(soil[0].conflictReasons).toContain("DATE_ABSENTE_OU_INVALIDE");
+  });
+
+  it("5. Format texte JJ/MM/AAAA, virgule décimale et préremplissage sûr quand identité certaine", () => {
+    expect(parseDateToIso("14/02/2026")).toBe("2026-02-14");
+    expect(parseLocaleNumber("7,95")).toBe(7.95);
+    expect(parseLocaleNumber("—")).toBeNull();
+
+    const water = extractExistingWaterRecords([
+      {
+        id: "w-ok",
+        date: "14/02/2026",
+        source: "Forage Synthétique Nord",
+        method: "ISO-Eau",
+        ce: "620",
+        ceUnit: "µS/cm",
+        chlorure: "64",
+        bicarbonate: "140",
+        calcium: "55",
+        magnesium: "22",
+        sodium: "28",
+        linkedToParcel: true,
+        unitsConfirmed: true,
+        proofId: "W-CERT-1",
+      },
+    ]);
+    const prefill = buildSafePrefillFromExisting({ soilRecords: [], waterRecords: water });
+    expect(prefill.blockedByConflict).toBe(false);
+    expect(prefill.prefill?.waterCaMgL).toBe(55);
+    expect(prefill.prefill?.waterEcDsM).toBe(0.62);
+  });
+
+  it("6. Faux résultat bloqué quand manque une preuve sur un apport (statut+proofId seuls insuffisants)", () => {
     const inputs = summarizeExistingInputs({
       fertilisation: [
-        { status: "execute", proofId: "P-1" },
-        { status: "prevu", proofId: "P-2" },
+        // Manque quantité, lot, unité, réconciliation -> NON qualifié
+        { status: "execute", proofId: "BON-1" },
+        // Complet et réconcilié -> qualifié
+        { status: "execute", proofId: "BON-2", lotId: "LOT-9", unit: "kg", effectiveQuantity: "45,5", reconciled: true },
+        // Prévu -> non qualifié
+        { status: "prevu", proofId: "BON-3", lotId: "LOT-9", unit: "kg", effectiveQuantity: "20", reconciled: true },
       ],
       irrigation: [],
       amendement: [],
     });
     expect(inputs.executedQualifiedCount).toBe(1);
-    expect(inputs.plannedOrArchiveCount).toBe(1);
+    expect(inputs.plannedOrArchiveCount).toBe(2);
   });
 });
