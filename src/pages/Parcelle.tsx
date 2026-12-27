@@ -34,11 +34,13 @@ import { useDisplayRole } from "@/lib/display-role";
 import { TailleModule } from "@/components/modules/TailleModule";
 import { AmendementModule } from "@/components/modules/AmendementModule";
 import { PrevisionModule } from "@/components/modules/PrevisionModule";
+import { BesoinsModule } from "@/components/modules/BesoinsModule";
 
 const MODULES = [
   { id: "info", label: "Infos", icon: Leaf },
   { id: "plan", label: "Plan", icon: Grid3x3 },
   { id: "prevision", label: "Prévision", icon: TrendingUp },
+  { id: "besoins", label: "Besoins", icon: Sprout },
   { id: "pulverisation", label: "Pulvérisation", icon: SprayCan },
   { id: "phytosanitaire", label: "Phytosanitaire", icon: Bug },
   { id: "recolte", label: "Récolte", icon: Apple },
@@ -220,8 +222,9 @@ function ParcellePage() {
             onChange={(field, value) => updateInfo(parcel.id, { [field]: value })}
           />
         )}
-        {tab === "plan" && <PlanParcelleModule parcelId={parcel.id} canEdit={canEdit} />}
-        {tab === "prevision" && <PrevisionModule parcelId={parcel.id} canEdit={canEdit} />}
+        {tab === "plan" && (parcel.type === "vide" ? <p className="text-sm text-muted-foreground">Parcelle non renseignée : pas de grille réelle imputée. Compléter Infos.</p> : <PlanParcelleModule parcelId={parcel.id} canEdit={canEdit} />)}
+        {tab === "prevision" && (parcel.type === "vide" ? <p className="text-sm text-muted-foreground">Parcelle sans culture qualifiée : prévision à compléter, pas zéro kg supposé.</p> : <PrevisionModule parcelId={parcel.id} canEdit={canEdit} />)}
+        {tab === "besoins" && <BesoinsModule parcel={parcel} canEdit={canEdit} onNavigate={setTab} />}
         {tab === "pulverisation" && <PulverisationModule parcelId={parcel.id} canEdit={canEdit} />}
         {tab === "phytosanitaire" && <PhytosanitaireModule parcelId={parcel.id} canEdit={canEdit} />}
         {tab === "recolte" && <RecolteModule parcelId={parcel.id} canEdit={canEdit} />}

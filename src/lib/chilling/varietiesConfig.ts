@@ -377,18 +377,17 @@ export function getVarietyProfileForParcel(parcel?: {
   if (!parcel) return null;
   const catalog = getMergedVarietiesCatalog();
   const id = (parcel.id || '').toLowerCase();
-  const name = (parcel.name || '').toLowerCase();
-  const espece = (parcel.info?.espece || '').toLowerCase();
   const type = (parcel.type || '').toLowerCase();
 
-  if (type === 'olivier' || id.startsWith('p1') || name.includes('olivier')) {
+  if (type === 'vide' || ['p9', 'p10', 'p11', 'p12', 'brisevent'].includes(id)) return null;
+  if (type === 'olivier' && ['p1', 'p2', 'p3', 'p4'].includes(id)) {
     return catalog.find((v) => v.id === 'oli_chemlal') || null;
   }
-  if (type === 'pommier' || id.includes('pommier') || name.includes('pommier') || name.includes('gala')) {
+  if (type === 'pommier' && ['pommier1', 'pommier2'].includes(id)) {
     return catalog.find((v) => v.id === 'pom_gala_one') || null;
   }
-  if (type === 'nectarinier' || name.includes('nectar') || name.includes('nablara') || name.includes('redix') || id.includes('nablara') || id.includes('redix')) {
-    if (id.includes('redix') || name.includes('redix') || espece.includes('redix')) {
+  if (['nectarine','nectarinier'].includes(type) && ['nablara','redix25'].includes(id)) {
+    if (id === 'redix25') {
       return catalog.find((v) => v.id === 'nec_redix25') || null;
     }
     return catalog.find((v) => v.id === 'nec_nablara') || null;

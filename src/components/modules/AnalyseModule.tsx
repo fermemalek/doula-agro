@@ -29,7 +29,7 @@ export function AnalyseModule({ parcelId, canEdit }: { parcelId: string; canEdit
           <Droplet className="h-3.5 w-3.5" /> Eau
         </button>
       </div>
-      {tab === "sol" ? <SolPanel parcelId={parcelId} canEdit={canEdit} /> : <EauPanel parcelId={parcelId} canEdit={canEdit} />}
+      {tab === "sol" ? <SolPanel key={parcelId} parcelId={parcelId} canEdit={canEdit} /> : <EauPanel key={parcelId} parcelId={parcelId} canEdit={canEdit} />}
     </div>
   );
 }
@@ -39,7 +39,7 @@ function SolPanel({ parcelId, canEdit }: { parcelId: string; canEdit: boolean })
   const { add, remove } = useModuleActions();
   const initial = useMemo(() => SOL_PAR_PARCELLE[parcelId] ?? null, [parcelId]);
   const [form, setForm] = useState<SolAnalyse>(
-    initial ?? ({ date: new Date().toLocaleDateString("fr-FR") } as SolAnalyse),
+    initial ?? ({ date: "" } as SolAnalyse),
   );
   const [extras, setExtras] = useState<Extra[]>([]);
 
@@ -51,7 +51,8 @@ function SolPanel({ parcelId, canEdit }: { parcelId: string; canEdit: boolean })
   ];
 
   function save() {
-    add(parcelId, "analyse-sol", { ...form, extras });
+    if (!form.date.trim()) return;
+    add(parcelId, "analyse-sol", { ...form, extras, agroQualification: initial ? "INDICATIF" : "A_VERIFIER" });
     setExtras([]);
   }
 
@@ -61,7 +62,7 @@ function SolPanel({ parcelId, canEdit }: { parcelId: string; canEdit: boolean })
         <div className="space-y-3 rounded-xl border bg-card p-4">
           <div className="flex items-center justify-between">
             <h3 className="text-sm font-semibold">Analyse de sol</h3>
-            {initial && <span className="text-[11px] text-muted-foreground">Pré-rempli depuis rapport Soil&amp;co</span>}
+            {initial && <span className="text-[11px] text-muted-foreground">Préremplissage indicatif : échantillon et parcelle à confirmer</span>}
           </div>
           <div className="grid grid-cols-2 gap-2">
             {fields.map((f) => (
@@ -93,7 +94,7 @@ function SolPanel({ parcelId, canEdit }: { parcelId: string; canEdit: boolean })
             </button>
           </div>
           <div className="flex justify-end">
-            <button onClick={save} className="inline-flex items-center gap-1 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground">
+            <button onClick={save} disabled={!form.date.trim()} className="inline-flex items-center gap-1 rounded-md bg-primary disabled:opacity-50 px-3 py-1.5 text-xs font-medium text-primary-foreground">
               <Save className="h-3.5 w-3.5" /> Enregistrer
             </button>
           </div>
@@ -108,7 +109,11 @@ function SolPanel({ parcelId, canEdit }: { parcelId: string; canEdit: boolean })
 function EauPanel({ parcelId, canEdit }: { parcelId: string; canEdit: boolean }) {
   const records = useModuleRecords<EauRecord>(parcelId, "analyse-eau");
   const { add, remove } = useModuleActions();
-  const [form, setForm] = useState<EauAnalyse>(EAU_DEFAULT);
+  const [form, setForm] = useState<EauAnalyse>({
+    date:"",source:"",ph:"",ce:"",tds:"",chlorure:"",bicarbonate:"",
+    sodium:"",potassium:"",calcium:"",magnesium:""
+  });
+  const [usesIndication, setUsesIndication] = useState(false);
   const [extras, setExtras] = useState<Extra[]>([]);
 
   const fields: (keyof EauAnalyse)[] = [
@@ -117,7 +122,8 @@ function EauPanel({ parcelId, canEdit }: { parcelId: string; canEdit: boolean })
   ];
 
   function save() {
-    add(parcelId, "analyse-eau", { ...form, extras });
+    if (!form.date.trim()) return;
+    add(parcelId, "analyse-eau", { ...form, extras, agroQualification: usesIndication ? "INDICATIF" : "A_VERIFIER" });
     setExtras([]);
   }
 
@@ -126,6 +132,8 @@ function EauPanel({ parcelId, canEdit }: { parcelId: string; canEdit: boolean })
       {canEdit && (
         <div className="space-y-3 rounded-xl border bg-card p-4">
           <h3 className="text-sm font-semibold">Analyse d'eau</h3>
+          <p className="text-xs text-muted-foreground">Forage 1 : référence indicative non reliée automatiquement à cette parcelle. Aucun mélange ou volume mesuré n’est imputé.</p>
+          <button onClick={() => { setForm({...EAU_DEFAULT}); setUsesIndication(true); }} className="text-xs underline">Afficher le préremplissage indicatif (Forage 1)</button>
           <div className="grid grid-cols-2 gap-2">
             {fields.map((f) => (
               <label key={f} className="text-xs text-muted-foreground">
@@ -156,7 +164,7 @@ function EauPanel({ parcelId, canEdit }: { parcelId: string; canEdit: boolean })
             </button>
           </div>
           <div className="flex justify-end">
-            <button onClick={save} className="inline-flex items-center gap-1 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground">
+            <button onClick={save} disabled={!form.date.trim()} className="inline-flex items-center gap-1 rounded-md bg-primary disabled:opacity-50 px-3 py-1.5 text-xs font-medium text-primary-foreground">
               <Save className="h-3.5 w-3.5" /> Enregistrer
             </button>
           </div>

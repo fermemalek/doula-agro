@@ -89,7 +89,7 @@ export const SPRING_SCHEDULE: SequentialSchedule = {
           "duration": 10
         },
         {
-          "parcel": "🍏 Pommiers : Parcelles 1 et 2",
+          "parcel": "🍏 Pommiers : P7 et P8 (Pommier 1 et 2)",
           "startHour": "08:20:00",
           "preWetting": "08h20 - 08h50 (30 min)",
           "injection": "08h50 - 09h35 (45 min)",
@@ -197,7 +197,7 @@ export const SUMMER_SCHEDULE: SequentialSchedule = {
           "duration": 10
         },
         {
-          "parcel": "🍏 Pommiers : Parcelles 1 et 2",
+          "parcel": "🍏 Pommiers : P7 et P8 (Pommier 1 et 2)",
           "startHour": "08:20:00",
           "preWetting": "08h20 - 09h50 (1h30)",
           "injection": "09h50 - 10h35 (45 min)",
