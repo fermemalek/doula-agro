@@ -12,6 +12,7 @@ import {
   saveNeedsDraft,
   type ParcelNeedsDraft,
 } from "@/lib/needs-draft-store";
+import { listMissingProofs } from "@/lib/va-strategy-engine";
 
 type TargetTab = "info" | "plan" | "prevision" | "analyses" | "amendement" | "fertilisation" | "irrigation" | "pulverisation";
 type Props = { parcel: Parcel; canEdit: boolean; onNavigate: (tab:TargetTab)=>void };
@@ -46,6 +47,7 @@ export function BesoinsModule({parcel,canEdit,onNavigate}:Props) {
   const [contextValidated,setContextValidated]=useState<boolean>(false);
   const [draftFeedback,setDraftFeedback]=useState<string|null>(null);
   const [exportFeedback,setExportFeedback]=useState<string|null>(null);
+  const [showMissingProofs,setShowMissingProofs]=useState<boolean>(false);
 
   useEffect(()=>{
     const loaded=loadNeedsDraft(parcel.id,year);
@@ -176,10 +178,27 @@ export function BesoinsModule({parcel,canEdit,onNavigate}:Props) {
         ) : (
           <p className="text-xs text-muted-foreground">Consultation en lecture seule (rôle non autorisé à qualifier le brouillon local).</p>
         )}
-        <div className="flex items-center justify-between gap-2 pt-1">
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
           <button onClick={()=>onNavigate("info")} className="text-xs underline">Fiche Infos</button>
+          <button type="button" onClick={()=>setShowMissingProofs(v=>!v)} className="rounded border px-2.5 py-1 text-xs">
+            {showMissingProofs?"Masquer les preuves manquantes":"Voir les preuves manquantes"}
+          </button>
           <button type="button" onClick={onExportOffline} className="rounded border px-2.5 py-1 text-xs">Exporter le bilan (hors ligne JSON)</button>
         </div>
+        {showMissingProofs&&(()=>{
+          const missing=listMissingProofs({
+            hasValidatedArea:draft?.validatedAreaHa!=null&&Boolean(draft?.contextValidated),
+            hasLiveTreeCount:draft?.liveTreesCount!=null&&Boolean(draft?.contextValidated),
+            hasObservedStage:view.rows.some(r=>r.observedDates!==null),
+            hasValidatedWaterVolume:false,
+            hasValidatedSoilLab:false,
+            hasValidatedTargetYield:view.targetYield!==null,
+          });
+          return <div className="rounded border bg-muted/40 p-2 text-xs space-y-1">
+            <p className="font-medium">Preuves manquantes avant qualification ({missing.length}) :</p>
+            <ul className="list-disc pl-4">{missing.map(item=><li key={item}>{item}</li>)}</ul>
+          </div>;
+        })()}
         {exportFeedback&&<p className="text-xs text-muted-foreground break-all">{exportFeedback}</p>}
       </div>
 
