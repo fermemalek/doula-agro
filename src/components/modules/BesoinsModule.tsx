@@ -32,6 +32,12 @@ import {
   evaluateFaoWaterQuality,
   type CropScale,
 } from "@/lib/va-r001-catalog";
+import {
+  buildSafePrefillFromExisting,
+  extractExistingSoilRecords,
+  extractExistingWaterRecords,
+  summarizeExistingInputs,
+} from "@/lib/needs-existing-records";
 
 type TargetTab = "info" | "plan" | "prevision" | "analyses" | "amendement" | "fertilisation" | "irrigation" | "pulverisation";
 type Props = { parcel: Parcel; canEdit: boolean; onNavigate: (tab:TargetTab)=>void };
@@ -92,8 +98,14 @@ export function BesoinsModule({parcel,canEdit,onNavigate}:Props) {
   const [showMissingProofs,setShowMissingProofs]=useState<boolean>(false);
   const [showSecondaryRefs,setShowSecondaryRefs]=useState<boolean>(false);
 
+  const existingSoil=useMemo(()=>extractExistingSoilRecords(parcel.id,soil),[parcel.id,soil]);
+  const existingWater=useMemo(()=>extractExistingWaterRecords(waterLab),[waterLab]);
+  const existingInputs=useMemo(()=>summarizeExistingInputs({fertilisation:fert,irrigation:water,amendement:organic}),[fert,water,organic]);
+  const safePrefillResult=useMemo(()=>buildSafePrefillFromExisting({soilRecords:existingSoil,waterRecords:existingWater}),[existingSoil,existingWater]);
+
   useEffect(()=>{
     const loaded=loadNeedsDraft(parcel.id,year);
+    const pf=safePrefillResult.prefill;
     setDraft(loaded);
     setSectorInput(loaded?.sectorId??"S1");
     setCultivarInput(loaded?.cultivar??"");
@@ -111,18 +123,18 @@ export function BesoinsModule({parcel,canEdit,onNavigate}:Props) {
     setStageProofInput(loaded?.observedProofRef??"");
     setWaterStressObserved(Boolean(loaded?.waterStressObserved));
     setWaterVolInput(loaded?.waterVolumeM3!=null?String(loaded.waterVolumeM3):"");
-    setWaterCaInput(loaded?.waterCaMgL!=null?String(loaded.waterCaMgL):"");
-    setWaterMgInput(loaded?.waterMgMgL!=null?String(loaded.waterMgMgL):"");
-    setWaterNaInput(loaded?.waterNaMgL!=null?String(loaded.waterNaMgL):"");
-    setWaterClInput(loaded?.waterClMgL!=null?String(loaded.waterClMgL):"");
-    setWaterEcInput(loaded?.waterEcDsM!=null?String(loaded.waterEcDsM):"");
-    setWaterProofInput(loaded?.waterProofRef??"");
-    setSoilPhInput(loaded?.soilPh!=null?String(loaded.soilPh):"");
-    setSoilProofInput(loaded?.soilLabProofRef??"");
+    setWaterCaInput(loaded?.waterCaMgL!=null?String(loaded.waterCaMgL):(pf?.waterCaMgL!=null?String(pf.waterCaMgL):""));
+    setWaterMgInput(loaded?.waterMgMgL!=null?String(loaded.waterMgMgL):(pf?.waterMgMgL!=null?String(pf.waterMgMgL):""));
+    setWaterNaInput(loaded?.waterNaMgL!=null?String(loaded.waterNaMgL):(pf?.waterNaMgL!=null?String(pf.waterNaMgL):""));
+    setWaterClInput(loaded?.waterClMgL!=null?String(loaded.waterClMgL):(pf?.waterClMgL!=null?String(pf.waterClMgL):""));
+    setWaterEcInput(loaded?.waterEcDsM!=null?String(loaded.waterEcDsM):(pf?.waterEcDsM!=null?String(pf.waterEcDsM):""));
+    setWaterProofInput(loaded?.waterProofRef??pf?.waterProofRef??"");
+    setSoilPhInput(loaded?.soilPh!=null?String(loaded.soilPh):(pf?.soilPh!=null?String(pf.soilPh):""));
+    setSoilProofInput(loaded?.soilLabProofRef??pf?.soilLabProofRef??"");
     setSoilMethodConfirmed(Boolean(loaded?.soilMethodConfirmed));
     setSoilHorizonDocumented(Boolean(loaded?.soilHorizonDocumented));
     setDraftFeedback(null);
-  },[parcel.id,year,element]);
+  },[parcel.id,year,element,safePrefillResult.prefill]);
 
   const qualifiedData=useMemo(()=>draftToQualifiedNeedsData(draft,element),[draft,element]);
   const view=useMemo(()=>buildNeedsView({...parcel,info:{...parcel.info}},year,element,qualifiedData),[parcel,year,element,qualifiedData]);
@@ -377,33 +389,44 @@ export function BesoinsModule({parcel,canEdit,onNavigate}:Props) {
           Réutilisation directe des fiches existantes (distinction explicite : <b>Validée</b> / <b>Archive indicative</b> / <b>Inconnue</b>). Les analyses pH/calcaire, historiques et identités/dates contradictoires restent séparées du besoin et du reste à couvrir.
         </p>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
-          <div className="rounded border p-2">
-            <p className="font-medium">Analyses sol existantes ({soil.length})</p>
-            <p className="text-muted-foreground">
-              {soil.length>0
-                ? `Dernière archive : ${String(soil[0]?.date??"date non renseignée")} · Statut : ARCHIVE / INDICATIF`
-                : "Statut : INCONNU (aucune analyse sol rattachée sur cette parcelle)"}
-            </p>
+          <div className="rounded border p-2 space-y-1">
+            <p className="font-medium">Analyses sol existantes ({existingSoil.length})</p>
+            {existingSoil.length===0?(
+              <p className="text-muted-foreground">Statut : INCONNU (aucune analyse sol rattachée sur cette parcelle)</p>
+            ):existingSoil.map(s=>(
+              <div key={s.id} className="rounded bg-muted/30 p-1.5 space-y-0.5">
+                <p><b>{s.source}</b> · {s.date} · <span className="font-semibold">{s.status}</span></p>
+                <p className="text-muted-foreground">Méthode : {s.method} · pH {text(s.ph)} · CE {text(s.ce)} · Calc. actif {text(s.calcaireActif)}% · K {text(s.potassium)} · CEC {text(s.cec)}</p>
+                {s.conclusion&&<p className="text-muted-foreground">Conclusion : {s.conclusion}</p>}
+                {s.conflictReasons.length>0&&<p className="text-destructive font-medium">Conflit bloquant : {s.conflictReasons.join(", ")}</p>}
+              </div>
+            ))}
           </div>
-          <div className="rounded border p-2">
-            <p className="font-medium">Analyses eau existantes ({waterLab.length})</p>
-            <p className="text-muted-foreground">
-              {waterLab.length>0
-                ? `Dernière archive : ${String(waterLab[0]?.date??"date non renseignée")} · Statut : ARCHIVE / INDICATIF`
-                : "Statut : INCONNU (aucune analyse eau rattachée sur cette parcelle)"}
-            </p>
+          <div className="rounded border p-2 space-y-1">
+            <p className="font-medium">Analyses eau existantes ({existingWater.length})</p>
+            {existingWater.length===0?(
+              <p className="text-muted-foreground">Statut : INCONNU (aucune analyse eau rattachée sur cette parcelle)</p>
+            ):existingWater.map(w=>(
+              <div key={w.id} className="rounded bg-muted/30 p-1.5 space-y-0.5">
+                <p><b>{w.source}</b> · {w.date} · <span className="font-semibold">{w.status}</span></p>
+                <p className="text-muted-foreground">Méthode : {w.method} · pH {text(w.ph)} · ECw {text(w.ce)} · Ca {text(w.ca)} · Mg {text(w.mg)} · Na {text(w.na)} · Cl {text(w.cl)}</p>
+                {w.conclusion&&<p className="text-muted-foreground">Conclusion : {w.conclusion}</p>}
+                {w.conflictReasons.length>0&&<p className="text-destructive font-medium">Conflit bloquant : {w.conflictReasons.join(", ")}</p>}
+              </div>
+            ))}
           </div>
           <div className="rounded border p-2">
             <p className="font-medium">Apports / Irrigation enregistrés</p>
             <p className="text-muted-foreground">
-              Irrigation : {water.length} · Fertilisation : {fert.length} · Amendement : {organic.length} (statut : ARCHIVE, non assimilé à un crédit validé sans preuve).
+              Exécutés qualifiés (avec preuve) : <b>{existingInputs.executedQualifiedCount}</b> · Prévus / archives non prouvés : <b>{existingInputs.plannedOrArchiveCount}</b> · Irrigation : {existingInputs.irrigationCount} · Amendement : {existingInputs.amendementCount}.
             </p>
           </div>
           <div className="rounded border p-2">
             <p className="font-medium">Besoin &amp; Reste à couvrir ({element})</p>
             <p className="text-muted-foreground">
-              Besoin : {text(view.annualNeed)} kg/ha · Reste : {fourBooks.status==="INCONNU_BLOQUE"?"À confirmer (données incomplètes)":fourBooks.diagnostic}.
+              Besoin : {text(view.annualNeed)} kg/ha · Reste : {safePrefillResult.blockedByConflict?"BLOQUÉ (conflit d'identité/date — aucun recalcul)":fourBooks.status==="INCONNU_BLOQUE"?"Reste non calculable (données incomplètes)":fourBooks.diagnostic}.
             </p>
+            {safePrefillResult.prefill&&<p className="text-emerald-700 mt-0.5">{safePrefillResult.prefill.prefillOrigin}</p>}
           </div>
         </div>
       </div>
