@@ -87,18 +87,27 @@ export function buildNeedsView(parcel:ParcelShape,year:number,element:Element,da
     const allValues=CONTRIBS.map(cat=>contrib[cat]);
     const remaining=phaseNeed!==null&&contextOK&&noDuplicate&&allValues.every(v=>v!==null)?
        {low:Math.max(0,phaseNeed-allValues.reduce((s,v)=>s+v!.high,0)),high:Math.max(0,phaseNeed-allValues.reduce((s,v)=>s+v!.low,0))}:null;
-    return {code,label,observedDates:observed?{start,end}:null,phaseNeed,contrib,remaining,sourceIds:observed?[p!.sourceId,fr?.sourceId,...(p?.contributions??[]).map(c=>c.sourceId)].filter(Boolean):[],status:remaining===null?"PROVISOIRE_BLOQUE":"BILAN_CONDITIONNEL"};
+    const surplus=phaseNeed!==null&&contextOK&&noDuplicate&&allValues.every(v=>v!==null)?
+       {low:Math.max(0,allValues.reduce((s,v)=>s+v!.low,0)-phaseNeed),high:Math.max(0,allValues.reduce((s,v)=>s+v!.high,0)-phaseNeed)}:null;
+    return {code,label,observedDates:observed?{start,end}:null,phaseNeed,fractionRange:fr?{start:fr.start,end:fr.end}:null,contrib,remaining,surplus,sourceIds:observed?[p!.sourceId,fr?.sourceId,...(p?.contributions??[]).map(c=>c.sourceId)].filter(Boolean):[],status:remaining===null?"PROVISOIRE_BLOQUE":"BILAN_CONDITIONNEL"};
  });
  // Duplicate physical source among phases invalidates display net globally till explicit allocation is reviewed.
  const keys=(d?.phases??[]).flatMap(p=>p.contributions.filter(c=>c.element===element).map(c=>c.physicalFluxKey));
  const crossPhaseUnsafe=new Set(keys).size!==keys.length;
  const observedRows=rows.filter(r=>r.observedDates);
  const phaseOverlap=observedRows.some((a,i)=>observedRows.slice(i+1).some(b=>a.observedDates!.start!<=b.observedDates!.end!&&b.observedDates!.start!<=a.observedDates!.end!));
- if(crossPhaseUnsafe||phaseOverlap)rows.forEach(row=>{row.remaining=null;row.status="PROVISOIRE_BLOQUE"});
+ const validFractions=rows.map(r=>r.fractionRange).filter((f):f is {start:number,end:number}=>f!==null);
+ const sortedFr=[...validFractions].sort((a,b)=>a.start-b.start||a.end-b.end);
+ const fractionOverlap=sortedFr.some((f,i)=>i>0&&f.start<sortedFr[i-1].end-1e-9);
+ const fractionSumOverflow=validFractions.reduce((s,f)=>s+(f.end-f.start),0)>1+1e-9;
+ if(crossPhaseUnsafe||phaseOverlap||fractionOverlap||fractionSumOverflow){
+   rows.forEach(row=>{row.remaining=null;row.surplus=null;if(fractionOverlap||fractionSumOverflow)row.phaseNeed=null;row.status="PROVISOIRE_BLOQUE"});
+ }
  return {parcelId:parcel.id,year,element,bounds,eligible:bounds!==null,targetYield:target,annualNeed:need,annualSourceId:need===null?null:reference?.sourceId??null,
    geometry:auditGeometry(parcel.info,{irregularPlanting:parcel.type==="olivier"}), rows,
    status:bounds===null?"NON_APPLICABLE":rows.length>0&&rows.every(r=>r.remaining!==null)?"BILAN_CONDITIONNEL_A_VALIDER":"PROVISOIRE_BLOQUE",
    recommendation:null,
    reasons:[...(!bounds?["PARCELLE_NON_CULTIVEE_OU_CULTURE_NON_QUALIFIEE"]:[]),...(!target||!contextOK?["RENDEMENT_OU_CONTEXTE_NON_VALIDE"]:[]),
-     ...(need===null?["REFERENCE_LOCALE_ABSORPTION_NON_VALIDEE"]:[]),...(crossPhaseUnsafe?["ALLOCATION_INTERPHASE_A_VALIDER"]:[]),...(phaseOverlap?["PHASES_CHEVAUCHEMENT"]:[])]};
+     ...(need===null?["REFERENCE_LOCALE_ABSORPTION_NON_VALIDEE"]:[]),...(crossPhaseUnsafe?["ALLOCATION_INTERPHASE_A_VALIDER"]:[]),...(phaseOverlap?["PHASES_CHEVAUCHEMENT"]:[]),
+     ...(fractionOverlap||fractionSumOverflow?["FRACTIONS_PHASES_CHEVAUCHEMENT_OU_DEPASSEMENT"]:[])]};
 }
