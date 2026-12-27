@@ -90,6 +90,7 @@ export function BesoinsModule({parcel,canEdit,onNavigate}:Props) {
   const [draftFeedback,setDraftFeedback]=useState<string|null>(null);
   const [exportFeedback,setExportFeedback]=useState<string|null>(null);
   const [showMissingProofs,setShowMissingProofs]=useState<boolean>(false);
+  const [showSecondaryRefs,setShowSecondaryRefs]=useState<boolean>(false);
 
   useEffect(()=>{
     const loaded=loadNeedsDraft(parcel.id,year);
@@ -366,6 +367,47 @@ export function BesoinsModule({parcel,canEdit,onNavigate}:Props) {
     </div>
 
     {view.eligible && <>
+      {/* Priorité 1 : Données déjà présentes dans Doula Agro (lecture seule, sans ressaisie) */}
+      <div className="rounded-xl border bg-card p-4 space-y-2">
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <h3 className="font-semibold text-sm">Données déjà présentes dans Doula Agro (lecture seule)</h3>
+          <span className="rounded bg-muted px-2 py-0.5 text-[11px] font-medium">Aucune ressaisie requise</span>
+        </div>
+        <p className="text-xs text-muted-foreground">
+          Réutilisation directe des fiches existantes (distinction explicite : <b>Validée</b> / <b>Archive indicative</b> / <b>Inconnue</b>). Les analyses pH/calcaire, historiques et identités/dates contradictoires restent séparées du besoin et du reste à couvrir.
+        </p>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+          <div className="rounded border p-2">
+            <p className="font-medium">Analyses sol existantes ({soil.length})</p>
+            <p className="text-muted-foreground">
+              {soil.length>0
+                ? `Dernière archive : ${String(soil[0]?.date??"date non renseignée")} · Statut : ARCHIVE / INDICATIF`
+                : "Statut : INCONNU (aucune analyse sol rattachée sur cette parcelle)"}
+            </p>
+          </div>
+          <div className="rounded border p-2">
+            <p className="font-medium">Analyses eau existantes ({waterLab.length})</p>
+            <p className="text-muted-foreground">
+              {waterLab.length>0
+                ? `Dernière archive : ${String(waterLab[0]?.date??"date non renseignée")} · Statut : ARCHIVE / INDICATIF`
+                : "Statut : INCONNU (aucune analyse eau rattachée sur cette parcelle)"}
+            </p>
+          </div>
+          <div className="rounded border p-2">
+            <p className="font-medium">Apports / Irrigation enregistrés</p>
+            <p className="text-muted-foreground">
+              Irrigation : {water.length} · Fertilisation : {fert.length} · Amendement : {organic.length} (statut : ARCHIVE, non assimilé à un crédit validé sans preuve).
+            </p>
+          </div>
+          <div className="rounded border p-2">
+            <p className="font-medium">Besoin &amp; Reste à couvrir ({element})</p>
+            <p className="text-muted-foreground">
+              Besoin : {text(view.annualNeed)} kg/ha · Reste : {fourBooks.status==="INCONNU_BLOQUE"?"À confirmer (données incomplètes)":fourBooks.diagnostic}.
+            </p>
+          </div>
+        </div>
+      </div>
+
       <div className="grid grid-cols-2 gap-2">
         <div className="rounded-xl border bg-card p-3">
           <p className="text-xs text-muted-foreground">Rendement cible VALIDÉ (t/ha)</p>
@@ -380,9 +422,9 @@ export function BesoinsModule({parcel,canEdit,onNavigate}:Props) {
         </div>
       </div>
 
-      {/* Étapes 1 à 4 : Profil, Stade/Stress, Eau/Sol en brouillon local */}
+      {/* Étapes 1 à 4 : Compléments locaux (uniquement si absent ou à qualifier) */}
       <div className="rounded-xl border bg-card p-4 space-y-3">
-        <h3 className="font-semibold text-sm">1–4. Parcours ingénieur (brouillon local qualifiable · v{draft?.version??0})</h3>
+        <h3 className="font-semibold text-sm">1–4. Compléments et qualification locale (brouillon · v{draft?.version??0})</h3>
         <p className="text-xs">Surface déclarée : {text(view.geometry.declaredArea)} ha ; rectangle théorique : {text(view.geometry.rectangleArea)} ha ; arbres déclarés : {text(view.geometry.declaredTrees)}.</p>
         {candidateDensities.length>0&&(
           <p className="text-xs text-muted-foreground">
@@ -406,11 +448,11 @@ export function BesoinsModule({parcel,canEdit,onNavigate}:Props) {
             <p className="col-span-2 font-semibold pt-2 border-t">2. Observation phénologique &amp; stress</p>
             <label>Phase observée<input aria-label="Phase observée" value={stageCodeInput} onChange={e=>setStageCodeInput(e.target.value)} placeholder="ex. OL-02" className="mt-1 w-full rounded border bg-background p-1.5" /></label>
             <label>Date observation (ISO)<input aria-label="Date observation" value={stageDateInput} onChange={e=>setStageDateInput(e.target.value)} placeholder="AAAA-MM-JJ" className="mt-1 w-full rounded border bg-background p-1.5" /></label>
-            <label>Code BBCH (libre, en attente VA)<input aria-label="Code BBCH" value={bbchInput} onChange={e=>setBbchInput(e.target.value)} placeholder="ex. BBCH 55" className="mt-1 w-full rounded border bg-background p-1.5" /></label>
+            <label>Code BBCH (contextuel)<input aria-label="Code BBCH" value={bbchInput} onChange={e=>setBbchInput(e.target.value)} placeholder="ex. 55" className="mt-1 w-full rounded border bg-background p-1.5" /></label>
             <label>Preuve observation<input aria-label="Preuve observation" value={stageProofInput} onChange={e=>setStageProofInput(e.target.value)} placeholder="ex. PHOTO-2027-02" className="mt-1 w-full rounded border bg-background p-1.5" /></label>
             <label className="col-span-2 flex items-center gap-2"><input type="checkbox" checked={waterStressObserved} onChange={e=>setWaterStressObserved(e.target.checked)} />Stress hydrique observé (irrigation d'abord)</label>
 
-            <p className="col-span-2 font-semibold pt-2 border-t">3–4. Preuves eau &amp; sol (lecture descriptive, sans prescription)</p>
+            <p className="col-span-2 font-semibold pt-2 border-t">3–4. Compléments eau &amp; sol (si non déjà présents dans Analyses)</p>
             <label>Volume eau réel (m³)<input aria-label="Volume eau" value={waterVolInput} onChange={e=>setWaterVolInput(e.target.value)} placeholder="ex. 1000" className="mt-1 w-full rounded border bg-background p-1.5" /></label>
             <label>Réf. analyse eau<input aria-label="Preuve eau" value={waterProofInput} onChange={e=>setWaterProofInput(e.target.value)} placeholder="ex. LAB-EAU-F1" className="mt-1 w-full rounded border bg-background p-1.5" /></label>
             <label>Ca eau (mg/L)<input aria-label="Ca eau" value={waterCaInput} onChange={e=>setWaterCaInput(e.target.value)} placeholder="ex. 80" className="mt-1 w-full rounded border bg-background p-1.5" /></label>
@@ -430,18 +472,27 @@ export function BesoinsModule({parcel,canEdit,onNavigate}:Props) {
           <p className="text-xs text-muted-foreground">Consultation en lecture seule (rôle exécutant / non autorisé à modifier les hypothèses).</p>
         )}
 
-        {(waterBlendCa&&!waterBlendCa.blocked)||(waterSar)||(chemistryCheck.alerts.length>0)||bbchCheck||labCheck?(
-          <div className="rounded border bg-muted/30 p-2 text-xs space-y-1">
-            <p className="font-medium">Indicateurs eau, chimie, BBCH &amp; labo (Option B R001 · informatifs, zéro prescription) :</p>
-            {waterBlendCa&&!waterBlendCa.blocked&&<p>Flux brut Ca eau : <b>{text(waterBlendCa.grossKg)} kg Ca brut</b> ({text(waterBlendCa.totalVolumeM3)} m³).</p>}
-            {faoWater.salinityClass!=="INCONNU"&&<p>• FAO Eau (Table 1) : salinité <b>{faoWater.salinityClass}</b> ; infiltration (SAR×ECw) <b>{faoWater.infiltrationClass}</b>. {faoWater.clNote}</p>}
-            {phCheck.classified&&<p>• pH sol USDA (1:1 eau) : <b>{phCheck.label}</b> (brut {phCheck.rawPh}, arrondi {phCheck.roundedPh} — descriptif, non cible).</p>}
-            {bbchCheck&&<p>• BBCH contextuel : {bbchCheck.note}</p>}
-            {labCheck&&<p>• Contrôle labo sol (V06) : <b>{labCheck.status}</b>{labCheck.reasons.length>0?` (${labCheck.reasons.join(", ")})`:""}.</p>}
-            <p>• Compost (V07) : <b>{compostCheck.status}</b> (préparé non épandu ≠ crédit).</p>
-            {chemistryCheck.alerts.map(a=><p key={a}>• {a}</p>)}
-          </div>
-        ):null}
+        {waterBlendCa&&!waterBlendCa.blocked&&(
+          <p className="text-xs">Flux brut Ca eau (calcul local) : <b>{text(waterBlendCa.grossKg)} kg Ca brut</b> ({text(waterBlendCa.totalVolumeM3)} m³).</p>
+        )}
+
+        {/* Bibliothèque secondaire R001 repliée par défaut : aucune alerte salinité générique au premier plan */}
+        <div className="pt-2 border-t">
+          <button type="button" onClick={()=>setShowSecondaryRefs(v=>!v)} className="rounded border px-2.5 py-1 text-xs">
+            {showSecondaryRefs?"Masquer la bibliothèque secondaire R001 (FAO / USDA / BBCH)":"Afficher la bibliothèque secondaire R001 (FAO / USDA / BBCH)"}
+          </button>
+          {showSecondaryRefs&&(
+            <div className="mt-2 rounded border bg-muted/30 p-2 text-xs space-y-1">
+              <p className="font-medium">Bibliothèque secondaire R001 (informatif uniquement — aucune alerte salinité sans diagnostic local qualifié) :</p>
+              {faoWater.salinityClass!=="INCONNU"&&<p>• FAO Eau (Table 1) : salinité <b>{faoWater.salinityClass}</b> ; infiltration (SAR×ECw) <b>{faoWater.infiltrationClass}</b>. {faoWater.clNote}</p>}
+              {phCheck.classified&&<p>• pH sol USDA (1:1 eau) : <b>{phCheck.label}</b> (brut {phCheck.rawPh}, arrondi {phCheck.roundedPh} — descriptif, non cible).</p>}
+              {bbchCheck&&<p>• BBCH contextuel : {bbchCheck.note}</p>}
+              {labCheck&&<p>• Contrôle labo sol (V06) : <b>{labCheck.status}</b>{labCheck.reasons.length>0?` (${labCheck.reasons.join(", ")})`:""}.</p>}
+              <p>• Compost (V07) : <b>{compostCheck.status}</b> (préparé non épandu ≠ crédit).</p>
+              {chemistryCheck.alerts.map(a=><p key={a}>• {a}</p>)}
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Étape 5 : 4 livres, reste, justification et preuves manquantes */}

@@ -115,11 +115,13 @@ describe("AG-BESOINS-003 — Rendu réel de BesoinsModule (Ingénieur vs Exécut
         onNavigate: () => {},
       })
     );
+    expect(html).toContain("Données déjà présentes dans Doula Agro (lecture seule)");
+    expect(html).toContain("Aucune ressaisie requise");
     expect(html).toContain("Voir les preuves manquantes (0)");
     expect(html).toContain("141 arbres/ha");
     expect(html).toContain("80 kg Ca brut");
-    expect(html).toContain("SAR brut = 0.94");
-    expect(html).toContain("ECw = 0.98 dS/m");
     expect(html).toContain("35,46 kg/arbre");
+    expect(html).toContain("Afficher la bibliothèque secondaire R001");
+    expect(html).not.toContain("FAO Eau (Table 1) : salinité");
   });
 });
