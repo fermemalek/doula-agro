@@ -16,12 +16,16 @@ export type DraftRevisionEntry = {
 
 export type DraftBookBContribution = {
   key: string;
+  phaseCode?: string;
   sourceType: "eau" | "sol" | "fertilisant";
   label: string;
+  grossValue?: number | null;
   low: number;
   high: number;
   qualified: boolean;
   proofRef: string;
+  dateOrLot?: string;
+  zeroJustification?: string;
   isInternalRemobilization?: boolean;
 };
 

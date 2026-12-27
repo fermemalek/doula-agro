@@ -10,6 +10,7 @@ import {
   draftToQualifiedNeedsData,
   loadNeedsDraft,
   saveNeedsDraft,
+  type DraftBookBContribution,
   type ParcelNeedsDraft,
 } from "@/lib/needs-draft-store";
 import {
@@ -104,6 +105,19 @@ export function BesoinsModule({parcel,canEdit,onNavigate}:Props) {
   const [showMissingProofs,setShowMissingProofs]=useState<boolean>(false);
   const [showSecondaryRefs,setShowSecondaryRefs]=useState<boolean>(false);
 
+  // Registre interactif Livre B (secteur × phase × élément)
+  const [bookBEntries,setBookBEntries]=useState<DraftBookBContribution[]>(()=>draft?.contributionsByElement?.[element]??[]);
+  const [selectedPhaseCode,setSelectedPhaseCode]=useState<string>("ALL");
+  const [bPhaseInput,setBPhaseInput]=useState<string>("OL1");
+  const [bSourceType,setBSourceType]=useState<"eau"|"sol"|"fertilisant">("fertilisant");
+  const [bLabelInput,setBLabelInput]=useState<string>("");
+  const [bGrossInput,setBGrossInput]=useState<string>("");
+  const [bLowInput,setBLowInput]=useState<string>("");
+  const [bHighInput,setBHighInput]=useState<string>("");
+  const [bProofInput,setBProofInput]=useState<string>("");
+  const [bDateLotInput,setBDateLotInput]=useState<string>("");
+  const [bZeroJustifInput,setBZeroJustifInput]=useState<string>("");
+
   const existingSoil=useMemo(()=>extractExistingSoilRecords(parcel.id,soil,SOL_PAR_PARCELLE[parcel.id]??null),[parcel.id,soil]);
   const existingWater=useMemo(()=>extractExistingWaterRecords(waterLab,EAU_DEFAULT),[waterLab]);
   const existingInputs=useMemo(()=>summarizeExistingInputs({fertilisation:fert,irrigation:water,amendement:organic}),[fert,water,organic]);
@@ -142,6 +156,7 @@ export function BesoinsModule({parcel,canEdit,onNavigate}:Props) {
     setSoilProofInput(loaded?.soilLabProofRef??pf?.soilLabProofRef??"");
     setSoilMethodConfirmed(Boolean(loaded?.soilMethodConfirmed));
     setSoilHorizonDocumented(Boolean(loaded?.soilHorizonDocumented));
+    setBookBEntries(loaded?.contributionsByElement?.[element]??[]);
     setDraftFeedback(null);
   },[parcel.id,year,element,sectorInput,safePrefillResult.prefill]);
 
@@ -258,18 +273,20 @@ export function BesoinsModule({parcel,canEdit,onNavigate}:Props) {
     hasValidatedTargetYield:view.targetYield!==null,
   }),[draft,hasValidObservedStage,hasValidatedWaterVolume,hasValidatedSoilLab,view.rows,view.targetYield]);
 
-  // Vrai registre de contributions Livre B par unité (parcelle × secteur × élément)
-  const bookBItems=useMemo(()=>{
-    const list=draft?.contributionsByElement?.[element]??[];
-    return list.map(c=>({
-      key:c.key,
-      sourceType:c.sourceType,
-      label:c.label,
-      interval:{low:c.low,high:c.high},
-      qualified:Boolean(c.qualified&&c.proofRef.trim()),
-      isInternalRemobilization:Boolean(c.isInternalRemobilization),
-    }));
-  },[draft?.contributionsByElement,element]);
+  // Vrai registre de contributions Livre B par unité (parcelle × secteur × phase × élément)
+  const visibleBookBEntries=useMemo(()=>{
+    if(selectedPhaseCode==="ALL")return bookBEntries;
+    return bookBEntries.filter(c=>(c.phaseCode||"ALL")===selectedPhaseCode);
+  },[bookBEntries,selectedPhaseCode]);
+
+  const bookBItems=useMemo(()=>visibleBookBEntries.map(c=>({
+    key:c.key,
+    sourceType:c.sourceType,
+    label:c.label,
+    interval:{low:c.low,high:c.high},
+    qualified:Boolean(c.qualified&&c.proofRef.trim()&&((c.low>0||c.high>0)||Boolean(c.zeroJustification?.trim()))),
+    isInternalRemobilization:Boolean(c.isInternalRemobilization),
+  })),[visibleBookBEntries]);
 
   const fourBooks=useMemo(()=>computeFourBooksBalance({
     bookAExternalNeed:safePrefillResult.blockedByConflict?null:(view.annualNeed!=null?{low:view.annualNeed,high:view.annualNeed}:null),
@@ -278,6 +295,39 @@ export function BesoinsModule({parcel,canEdit,onNavigate}:Props) {
     bookBContributions:safePrefillResult.blockedByConflict?[]:bookBItems,
     bookCReservesMeasured:false,
   }),[view.annualNeed,bookBItems,safePrefillResult.blockedByConflict]);
+
+  const onAddBookBEntry=()=>{
+    if(!canEdit)return;
+    const low=parseNullableNumber(bLowInput);
+    const high=parseNullableNumber(bHighInput);
+    const gross=parseNullableNumber(bGrossInput);
+    if(low===null||high===null||low>high||!bProofInput.trim()){
+      setDraftFeedback("Contribution Livre B refusée : borne basse/haute finie (basse <= haute) et preuve obligatoires.");
+      return;
+    }
+    if(low===0&&high===0&&!bZeroJustifInput.trim()){
+      setDraftFeedback("Contribution 0 refusée sans justification explicite.");
+      return;
+    }
+    const entry:DraftBookBContribution={
+      key:`${sectorInput.trim()||"S1"}-${bPhaseInput}-${bSourceType}-${Date.now()}-${bookBEntries.length}`,
+      phaseCode:bPhaseInput,
+      sourceType:bSourceType,
+      label:bLabelInput.trim()||`${bSourceType} (${bPhaseInput})`,
+      grossValue:gross,
+      low,
+      high,
+      qualified:true,
+      proofRef:bProofInput.trim(),
+      dateOrLot:bDateLotInput.trim(),
+      zeroJustification:bZeroJustifInput.trim(),
+      isInternalRemobilization:false,
+    };
+    const nextEntries=[...bookBEntries,entry];
+    setBookBEntries(nextEntries);
+    setBLabelInput("");setBGrossInput("");setBLowInput("");setBHighInput("");setBProofInput("");setBDateLotInput("");setBZeroJustifInput("");
+    setDraftFeedback(`Contribution ${entry.sourceType} (${entry.phaseCode}) ajoutée au registre Livre B. Pensez à enregistrer le brouillon.`);
+  };
 
   const onSaveDraft=()=>{
     if(!canEdit)return;
@@ -347,7 +397,10 @@ export function BesoinsModule({parcel,canEdit,onNavigate}:Props) {
       soilLabProofRef:soilProofInput.trim(),
       soilMethodConfirmed,
       soilHorizonDocumented,
-      contributionsByElement:draft?.contributionsByElement??{},
+      contributionsByElement:{
+        ...(draft?.contributionsByElement??{}),
+        [element]:bookBEntries,
+      },
       revisionHistory:[
         ...(draft?.revisionHistory??[]).slice(-9),
         {version:nextVersion,updatedAt:nowIso,summary:`Secteur ${sectorInput.trim()||"S1"} · ${element} · ${missingProofs.length} preuve(s) manquante(s)`},
@@ -508,6 +561,14 @@ export function BesoinsModule({parcel,canEdit,onNavigate}:Props) {
             <label className="col-span-2 flex items-center gap-2"><input type="checkbox" checked={waterStressObserved} onChange={e=>setWaterStressObserved(e.target.checked)} />Stress hydrique observé (irrigation d'abord)</label>
 
             <p className="col-span-2 font-semibold pt-2 border-t">3–4. Compléments eau &amp; sol (si non déjà présents dans Analyses)</p>
+            <label>Mode d'irrigation
+              <select aria-label="Mode d'irrigation" value={irrigationMode} onChange={e=>setIrrigationMode(e.target.value as IrrigationMode)} className="mt-1 w-full rounded border bg-background p-1.5">
+                <option value="inconnu">Inconnu (non établi)</option>
+                <option value="goutte_a_goutte">Goutte-à-goutte</option>
+                <option value="surface">Surface</option>
+                <option value="aspersion">Aspersion</option>
+              </select>
+            </label>
             <label>Volume eau réel (m³)<input aria-label="Volume eau" value={waterVolInput} onChange={e=>setWaterVolInput(e.target.value)} placeholder="ex. 1000" className="mt-1 w-full rounded border bg-background p-1.5" /></label>
             <label>Réf. analyse eau<input aria-label="Preuve eau" value={waterProofInput} onChange={e=>setWaterProofInput(e.target.value)} placeholder="ex. LAB-EAU-F1" className="mt-1 w-full rounded border bg-background p-1.5" /></label>
             <label>Ca eau (mg/L)<input aria-label="Ca eau" value={waterCaInput} onChange={e=>setWaterCaInput(e.target.value)} placeholder="ex. 80" className="mt-1 w-full rounded border bg-background p-1.5" /></label>
@@ -516,9 +577,40 @@ export function BesoinsModule({parcel,canEdit,onNavigate}:Props) {
             <label>Cl eau (mg/L)<input aria-label="Cl eau" value={waterClInput} onChange={e=>setWaterClInput(e.target.value)} placeholder="ex. 110" className="mt-1 w-full rounded border bg-background p-1.5" /></label>
             <label>ECw eau (dS/m)<input aria-label="ECw eau" value={waterEcInput} onChange={e=>setWaterEcInput(e.target.value)} placeholder="ex. 0.98" className="mt-1 w-full rounded border bg-background p-1.5" /></label>
             <label>pH sol (informatif)<input aria-label="pH sol" value={soilPhInput} onChange={e=>setSoilPhInput(e.target.value)} placeholder="ex. 8.3" className="mt-1 w-full rounded border bg-background p-1.5" /></label>
+            <label>Méthode pH sol
+              <select aria-label="Méthode pH sol" value={soilPhMethod} onChange={e=>setSoilPhMethod(e.target.value as "inconnue"|"1:1_eau"|"1:5_eau")} className="mt-1 w-full rounded border bg-background p-1.5">
+                <option value="inconnue">Inconnue</option>
+                <option value="1:1_eau">1:1 eau (USDA)</option>
+                <option value="1:5_eau">1:5 eau (ISO 10390)</option>
+              </select>
+            </label>
+            <label>Date réception labo sol (ISO)<input aria-label="Date réception labo sol" value={soilReceptionInput} onChange={e=>setSoilReceptionInput(e.target.value)} placeholder="AAAA-MM-JJ" className="mt-1 w-full rounded border bg-background p-1.5" /></label>
+            <label>Date libération labo sol (ISO)<input aria-label="Date libération labo sol" value={soilReleaseInput} onChange={e=>setSoilReleaseInput(e.target.value)} placeholder="AAAA-MM-JJ" className="mt-1 w-full rounded border bg-background p-1.5" /></label>
             <label className="col-span-2">Réf. analyse sol<input aria-label="Preuve sol" value={soilProofInput} onChange={e=>setSoilProofInput(e.target.value)} placeholder="ex. LAB-SOL-2027" className="mt-1 w-full rounded border bg-background p-1.5" /></label>
             <label className="flex items-center gap-2"><input type="checkbox" checked={soilMethodConfirmed} onChange={e=>setSoilMethodConfirmed(e.target.checked)} />Méthode labo confirmée</label>
             <label className="flex items-center gap-2"><input type="checkbox" checked={soilHorizonDocumented} onChange={e=>setSoilHorizonDocumented(e.target.checked)} />Horizon documenté</label>
+
+            <p className="col-span-2 font-semibold pt-2 border-t">Registre Livre B — Contributions par secteur × phase × élément ({bookBEntries.length})</p>
+            <label>Phase Livre B
+              <select aria-label="Phase Livre B" value={bPhaseInput} onChange={e=>setBPhaseInput(e.target.value)} className="mt-1 w-full rounded border bg-background p-1.5">
+                {view.rows.map(r=><option key={r.code} value={r.code}>{r.code} — {r.label}</option>)}
+              </select>
+            </label>
+            <label>Source Livre B
+              <select aria-label="Source Livre B" value={bSourceType} onChange={e=>setBSourceType(e.target.value as "eau"|"sol"|"fertilisant")} className="mt-1 w-full rounded border bg-background p-1.5">
+                <option value="eau">Eau</option>
+                <option value="sol">Sol</option>
+                <option value="fertilisant">Fertilisant exécuté</option>
+              </select>
+            </label>
+            <label>Libellé contribution<input aria-label="Libellé contribution" value={bLabelInput} onChange={e=>setBLabelInput(e.target.value)} placeholder="ex. Eau forage S1" className="mt-1 w-full rounded border bg-background p-1.5" /></label>
+            <label>Valeur brute (kg/ha)<input aria-label="Valeur brute Livre B" value={bGrossInput} onChange={e=>setBGrossInput(e.target.value)} placeholder="ex. 20" className="mt-1 w-full rounded border bg-background p-1.5" /></label>
+            <label>Assimilable min (kg/ha)<input aria-label="Assimilable min" value={bLowInput} onChange={e=>setBLowInput(e.target.value)} placeholder="ex. 10" className="mt-1 w-full rounded border bg-background p-1.5" /></label>
+            <label>Assimilable max (kg/ha)<input aria-label="Assimilable max" value={bHighInput} onChange={e=>setBHighInput(e.target.value)} placeholder="ex. 15" className="mt-1 w-full rounded border bg-background p-1.5" /></label>
+            <label>Preuve Livre B<input aria-label="Preuve Livre B" value={bProofInput} onChange={e=>setBProofInput(e.target.value)} placeholder="ex. EXEC-2027-01" className="mt-1 w-full rounded border bg-background p-1.5" /></label>
+            <label>Date / Lot<input aria-label="Date ou lot Livre B" value={bDateLotInput} onChange={e=>setBDateLotInput(e.target.value)} placeholder="ex. 2027-03-10 / LOT-4" className="mt-1 w-full rounded border bg-background p-1.5" /></label>
+            <label className="col-span-2">Justification si 0<input aria-label="Justification zéro Livre B" value={bZeroJustifInput} onChange={e=>setBZeroJustifInput(e.target.value)} placeholder="Obligatoire si min=max=0" className="mt-1 w-full rounded border bg-background p-1.5" /></label>
+            <button type="button" onClick={onAddBookBEntry} className="col-span-2 rounded border px-3 py-1.5 text-xs font-medium">Ajouter au registre Livre B</button>
 
             <button type="button" onClick={onSaveDraft} className="col-span-2 rounded border bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground">Enregistrer le brouillon local</button>
             {draftFeedback&&<p className="col-span-2 text-emerald-700">{draftFeedback}</p>}
@@ -550,13 +642,19 @@ export function BesoinsModule({parcel,canEdit,onNavigate}:Props) {
         </div>
       </div>
 
-      {/* Étape 5 : 4 livres, reste, justification et preuves manquantes */}
+      {/* Étape 5 : 4 livres, reste par phase / annuel, justification et preuves manquantes */}
       <div className="rounded-xl border bg-card p-3 space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="font-semibold text-sm">5. Quatre livres de comptes &amp; preuves manquantes · {element}</h3>
-          <button type="button" onClick={()=>setShowMissingProofs(v=>!v)} className="rounded border px-2.5 py-1 text-xs">
-            {showMissingProofs?"Masquer les preuves manquantes":`Voir les preuves manquantes (${missingProofs.length})`}
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <select aria-label="Filtrer par phase" value={selectedPhaseCode} onChange={e=>setSelectedPhaseCode(e.target.value)} className="rounded border bg-background px-2 py-1 text-xs">
+              <option value="ALL">Agrégation annuelle (toutes phases)</option>
+              {view.rows.map(r=><option key={r.code} value={r.code}>Phase {r.code}</option>)}
+            </select>
+            <button type="button" onClick={()=>setShowMissingProofs(v=>!v)} className="rounded border px-2.5 py-1 text-xs">
+              {showMissingProofs?"Masquer les preuves manquantes":`Voir les preuves manquantes (${missingProofs.length})`}
+            </button>
+          </div>
         </div>
         <div className="grid grid-cols-2 gap-2 text-xs">
           <div className="rounded border p-2"><b>A. Besoin externe</b> : {text(view.annualNeed)} kg/ha</div>
