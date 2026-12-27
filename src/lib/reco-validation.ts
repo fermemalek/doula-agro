@@ -621,6 +621,12 @@ export async function validateRecommendationAndPurchases({
   const todayStr = new Date().toISOString().slice(0, 10);
   const isPast = recoDate < todayStr;
 
+  // Refuser les horaires explicites invalides avant toute mutation.
+  if (options.customStartHour !== undefined && options.customStartHour !== "" &&
+      !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(options.customStartHour)) {
+    throw new Error("Heure de commencement invalide (HH:mm).");
+  }
+
   // Démarrage officiel à J+1
   const plannedStartDate = addDaysDate(recoDate, 1);
 
