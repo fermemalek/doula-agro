@@ -19,6 +19,7 @@ export type DraftBookBContribution = {
   phaseCode?: string;
   sourceType: "eau" | "sol" | "fertilisant";
   label: string;
+  unit?: string;
   grossValue?: number | null;
   low: number;
   high: number;
@@ -42,6 +43,7 @@ export type ParcelNeedsDraft = {
   liveTreesCount: number | null;
   targetYieldTHa: number | null;
   annualNeedKgElementPerHa: Partial<Record<Element, number | null>>;
+  phaseNeedsByElement?: Partial<Record<Element, Record<string, number>>>;
   contextNote: string;
   contextValidated: boolean;
   sourceRef: string;

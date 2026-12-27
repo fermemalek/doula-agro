@@ -63,6 +63,7 @@ describe("Recette fonctionnelle AG-BESOINS-003 — Livre B réel, blocage confli
       liveTreesCount: 450,
       targetYieldTHa: 6,
       annualNeedKgElementPerHa: { K: 100 },
+      phaseNeedsByElement: { K: { OL1: 100 } },
       contextNote: "Synthétique complet",
       contextValidated: true,
       sourceRef: "RELEVE-SYNTH-2027",
@@ -72,9 +73,9 @@ describe("Recette fonctionnelle AG-BESOINS-003 — Livre B réel, blocage confli
       soilReleaseDate: "2026-02-14",
       contributionsByElement: {
         K: [
-          { key: "eau-k-1", sourceType: "eau", label: "Eau synth", low: 10, high: 15, qualified: true, proofRef: "LAB-E1" },
-          { key: "sol-k-1", sourceType: "sol", label: "Sol synth", low: 15, high: 20, qualified: true, proofRef: "LAB-S1" },
-          { key: "fert-k-1", sourceType: "fertilisant", label: "Engrais exécuté", low: 25, high: 35, qualified: true, proofRef: "EXEC-1" },
+          { key: "eau-k-1", phaseCode: "OL1", sourceType: "eau", label: "Eau synth", unit: "kg élément/ha", grossValue: 20, low: 10, high: 15, qualified: true, proofRef: "LAB-E1", dateOrLot: "2026-02-10" },
+          { key: "sol-k-1", phaseCode: "OL1", sourceType: "sol", label: "Sol synth", unit: "kg élément/ha", grossValue: 25, low: 15, high: 20, qualified: true, proofRef: "LAB-S1", dateOrLot: "2026-02-12" },
+          { key: "fert-k-1", phaseCode: "OL1", sourceType: "fertilisant", label: "Engrais exécuté", unit: "kg élément/ha", grossValue: 40, low: 25, high: 35, qualified: true, proofRef: "EXEC-1", dateOrLot: "2026-02-15/L1" },
         ],
       },
     };

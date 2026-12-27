@@ -27,18 +27,18 @@ const SYNTH_PARCEL: Parcel = {
   info: { surface: "3.0 ha", arbres: "450" },
 } as unknown as Parcel;
 
-describe("Interaction réelle BesoinsModule (sans injection JSON préalable)", () => {
+describe("Interaction réelle BesoinsModule — Recette par phase A40/B60 et agrégation annuelle (sans JSON)", () => {
   beforeEach(() => {
     cleanup();
     localStorage.clear();
   });
 
-  it("saisit A=100, ajoute eau/sol/fertilisant [50,70] via les contrôles UI -> affiche [30, 50] kg/ha, persiste après rechargement, isole les secteurs", () => {
+  it("besoin annuel 100, phases OL1=40 / OL2=60 : OL1 [10,20]=>[20,30], annuel bloqué si OL2 incomplète, OL2 [40,50]=>[10,20], annuel [30,50], doublon rejeté, persistance & secteur", () => {
     const { unmount } = render(
       React.createElement(BesoinsModule, { parcel: SYNTH_PARCEL, canEdit: true, onNavigate: () => {} })
     );
 
-    // 1. Saisie du profil et besoin A=100 via les contrôles UI
+    // 1. Saisie profil & besoin annuel 100
     fireEvent.change(screen.getByLabelText("Surface validée"), { target: { value: "3" } });
     fireEvent.change(screen.getByLabelText("Arbres vivants"), { target: { value: "450" } });
     fireEvent.change(screen.getByLabelText("Rendement cible"), { target: { value: "6" } });
@@ -46,34 +46,60 @@ describe("Interaction réelle BesoinsModule (sans injection JSON préalable)", (
     fireEvent.change(screen.getByLabelText("Preuve unité"), { target: { value: "RELEVE-UI-2027" } });
     fireEvent.click(screen.getByText(/Unité et source qualifiées/));
 
-    // 2. Contrôles explicites mode d'irrigation, méthode pH et dates labo
-    fireEvent.change(screen.getByLabelText("Mode d'irrigation"), { target: { value: "goutte_a_goutte" } });
-    fireEvent.change(screen.getByLabelText("Méthode pH sol"), { target: { value: "1:1_eau" } });
-    fireEvent.change(screen.getByLabelText("Date réception labo sol"), { target: { value: "2026-02-10" } });
-    fireEvent.change(screen.getByLabelText("Date libération labo sol"), { target: { value: "2026-02-14" } });
+    // 2. Fixer les besoins par phase : OL1 = 40, OL2 = 60
+    fireEvent.change(screen.getByLabelText("Phase Livre B"), { target: { value: "OL1" } });
+    fireEvent.change(screen.getByLabelText("Besoin de la phase"), { target: { value: "40" } });
+    fireEvent.click(screen.getByText("Fixer"));
 
-    // 3. Ajout des 3 contributions Livre B via le formulaire interactif (10-15 + 15-20 + 25-35 = [50, 70])
-    const addContrib = (source: string, low: string, high: string, proof: string) => {
+    fireEvent.change(screen.getByLabelText("Phase Livre B"), { target: { value: "OL2" } });
+    fireEvent.change(screen.getByLabelText("Besoin de la phase"), { target: { value: "60" } });
+    fireEvent.click(screen.getByText("Fixer"));
+
+    const addContrib = (phase: string, source: string, gross: string, low: string, high: string, proof: string, dateLot: string) => {
+      fireEvent.change(screen.getByLabelText("Phase Livre B"), { target: { value: phase } });
       fireEvent.change(screen.getByLabelText("Source Livre B"), { target: { value: source } });
+      fireEvent.change(screen.getByLabelText("Valeur brute Livre B"), { target: { value: gross } });
       fireEvent.change(screen.getByLabelText("Assimilable min"), { target: { value: low } });
       fireEvent.change(screen.getByLabelText("Assimilable max"), { target: { value: high } });
       fireEvent.change(screen.getByLabelText("Preuve Livre B"), { target: { value: proof } });
+      fireEvent.change(screen.getByLabelText("Date ou lot Livre B"), { target: { value: dateLot } });
       fireEvent.click(screen.getByText("Ajouter au registre Livre B"));
     };
-    addContrib("eau", "10", "15", "LAB-E1");
-    addContrib("sol", "15", "20", "LAB-S1");
-    addContrib("fertilisant", "25", "35", "EXEC-F1");
 
-    // 4. Enregistrement du brouillon local
+    // 3. Phase A (OL1) : [2,4] + [3,6] + [5,10] = [10, 20] -> reste OL1 = [20, 30]
+    addContrib("OL1", "eau", "5", "2", "4", "E-OL1", "2027-01-10");
+    addContrib("OL1", "sol", "8", "3", "6", "S-OL1", "2027-01-12");
+    addContrib("OL1", "fertilisant", "12", "5", "10", "F-OL1", "2027-01-15/LOT1");
+
+    // Enregistrer -> vérifier OL1 = [20, 30] mais ANNUEL BLOQUÉ car OL2 incomplète
     fireEvent.click(screen.getByText("Enregistrer le brouillon local"));
+    expect(document.body.textContent).toContain("PHASE_INCOMPLETE_ANNUEL_BLOQUE");
+
+    fireEvent.change(screen.getByLabelText("Filtrer par phase"), { target: { value: "OL1" } });
+    expect(document.body.textContent).toContain("[20, 30] kg/ha");
+
+    // 4. Doublon d'une même preuve + date/lot rejeté
+    addContrib("OL2", "fertilisant", "12", "5", "10", "F-OL1", "2027-01-15/LOT1");
+    expect(document.body.textContent).toContain("DOUBLON_PREUVE_LOT");
+
+    // 5. Phase B (OL2) : [10,12] + [10,13] + [20,25] = [40, 50] -> reste OL2 = [10, 20], annuel = [30, 50]
+    addContrib("OL2", "eau", "15", "10", "12", "E-OL2", "2027-03-10");
+    addContrib("OL2", "sol", "18", "10", "13", "S-OL2", "2027-03-12");
+    addContrib("OL2", "fertilisant", "30", "20", "25", "F-OL2", "2027-03-15/LOT2");
+
+    fireEvent.click(screen.getByText("Enregistrer le brouillon local"));
+
+    fireEvent.change(screen.getByLabelText("Filtrer par phase"), { target: { value: "OL2" } });
+    expect(document.body.textContent).toContain("[10, 20] kg/ha");
+
+    fireEvent.change(screen.getByLabelText("Filtrer par phase"), { target: { value: "ALL" } });
     expect(document.body.textContent).toContain("[30, 50] kg/ha");
 
-    // 5. Rechargement complet du composant (unmount + remount) -> persistance vérifiée
+    // 6. Persistance après rechargement (unmount + remount) & isolation secteur S2-Ferkani
     unmount();
     render(React.createElement(BesoinsModule, { parcel: SYNTH_PARCEL, canEdit: true, onNavigate: () => {} }));
     expect(document.body.textContent).toContain("[30, 50] kg/ha");
 
-    // 6. Changement de secteur vers S2-Ferkani -> secteur vierge indépendant (pas d'écrasement de S1)
     fireEvent.change(screen.getByLabelText("Secteur homogène"), { target: { value: "S2-Ferkani" } });
     expect(document.body.textContent).not.toContain("[30, 50] kg/ha");
   });
