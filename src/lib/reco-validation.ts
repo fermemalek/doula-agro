@@ -642,7 +642,10 @@ export async function validateRecommendationAndPurchases({
         targetIds.size !== explicitIds.length || explicitIds.some(id => !targetIds.has(id))) {
       throw new Error("Irrigation : sélectionner explicitement des parcelles valides.");
     }
-    const rawDuration = options.customPureIrrigationTime || program.pureIrrigationTime || program.duration || program.irrigationTime || payload.duration;
+    const rawDuration = options.customPureIrrigationTime ?? program.pureIrrigationTime ?? program.duration ?? program.irrigationTime ?? payload.duration;
+    if (typeof rawDuration !== "number" && typeof rawDuration !== "string") {
+      throw new Error("Type de durée d'irrigation invalide.");
+    }
     const durationText = String(rawDuration ?? "").trim().replace(",", ".");
     if (!/^(?:\d+(?:\.\d+)?|\d+\s*h\s*(?:[0-5]?\d)?)$/i.test(durationText)) {
       throw new Error("Durée d'irrigation manquante ou invalide.");
@@ -651,7 +654,12 @@ export async function validateRecommendationAndPurchases({
     if (!Number.isFinite(minutes) || minutes <= 0 || minutes > 1440) {
       throw new Error("Durée d'irrigation invalide.");
     }
-    const frequency = Number(program.pureIrrigationFrequency ?? payload.pureIrrigationFrequency ?? program.frequency ?? payload.frequency);
+    const rawFrequency = program.pureIrrigationFrequency ?? payload.pureIrrigationFrequency ?? program.frequency ?? payload.frequency;
+    const frequencyText = typeof rawFrequency === "number" || typeof rawFrequency === "string" ? String(rawFrequency).trim() : "";
+    if (!/^[1-7]$/.test(frequencyText)) {
+      throw new Error("Fréquence d'irrigation invalide.");
+    }
+    const frequency = Number(frequencyText);
     if (!Number.isInteger(frequency) || frequency < 1 || frequency > 7) {
       throw new Error("Fréquence d'irrigation invalide.");
     }
