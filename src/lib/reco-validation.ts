@@ -672,13 +672,13 @@ export async function validateRecommendationAndPurchases({
     if (options.markAsExecutedIfPast && !isPast) throw new Error("Exécution historique réservée aux dates passées.");
     const start = options.markAsExecutedIfPast ? recoDate : plannedStartDate < todayStr ? todayStr : plannedStartDate;
     const end = addDaysDate(start, 6);
-    const dates = options.scheduledDates?.length
-      ? [...new Set(options.scheduledDates)]
+    const dates = options.scheduledDates !== undefined
+      ? [...options.scheduledDates]
       : Array.from({ length: frequency }, (_, i) => addDaysDate(start, Math.floor(i * 7 / frequency)));
-    if (dates.length !== frequency || dates.some(d => !validDate(d) || d < start || d > end || (options.markAsExecutedIfPast && d >= todayStr))) {
+    if (new Set(dates).size !== dates.length || dates.length !== frequency || dates.some(d => !validDate(d) || d < start || d > end || (options.markAsExecutedIfPast && d >= todayStr))) {
       throw new Error("Dates d'irrigation incompatibles avec la fenêtre de sept jours et la fréquence prescrite.");
     }
-    const hour = options.customStartHour || program.dateStartHour || program.startHour || "06:00";
+    const hour = options.customStartHour ?? program.dateStartHour ?? program.startHour ?? "06:00";
     if (!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(hour)) {
       throw new Error("Heure d'irrigation invalide.");
     }
