@@ -682,6 +682,16 @@ export async function validateRecommendationAndPurchases({
     if (!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(hour)) {
       throw new Error("Heure d'irrigation invalide.");
     }
+    // Historical passages must have ended before being marked executed.
+    if (options.markAsExecutedIfPast) {
+      const now = Date.now();
+      for (const date of dates) {
+        const endMs = Date.parse(`${date}T${hour}:00+01:00`) + minutes * 60_000;
+        if (!Number.isFinite(endMs) || endMs > now) {
+          throw new Error("Intervention historique non terminée.");
+        }
+      }
+    }
     const existing = getAllModuleRecordsSnapshot("irrigation");
     if (existing.some((r: any) => r.reco_id === reco.id)) {
       throw new Error("Irrigation déjà enregistrée : contrôler les passages existants avant toute relance.");
