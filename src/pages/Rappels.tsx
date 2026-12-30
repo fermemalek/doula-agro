@@ -1,4 +1,7 @@
 import { useState } from "react";
+import { FarmMemoryPanel } from "@/components/reminders/FarmMemoryPanel";
+import { FARM_LINK_ENABLED } from "@/lib/farmReminderPairing";
+import { algeriaInstant, algeriaParts } from "@/lib/farmReminderProtocol";
 import { BellRing, Plus, Trash2, Check, Pencil, Play, Clock } from "lucide-react";
 import {
   useReminders,
@@ -21,6 +24,11 @@ import { Switch } from "@/components/ui/switch";
 import { toast } from "sonner";
 
 function formatNextTrigger(r: Reminder, isAr: boolean): string {
+  if (r.frequency === "once") {
+    if (r.lastCheckedAt) return isAr ? "مكتمل" : "Terminé";
+    if (!r.active) return isAr ? "متوقف" : "Désactivé";
+    return (r.dueDate || "—") + " · " + r.time + (computeNextReminderDate(r) ? "" : (isAr ? " · متأخر" : " · En retard"));
+  }
   const next = computeNextReminderDate(r);
   if (!next) return isAr ? "متوقف" : "Désactivé";
   const now = new Date();
@@ -58,11 +66,13 @@ function RappelsPage() {
 
   const FREQ_LABEL: Record<ReminderFrequency, string> = isAr
     ? {
+        once: "مرة واحدة",
         daily: "كل يوم",
         weekdays: "أيام العمل",
         weekly: "أسبوعياً (الاثنين)",
       }
     : {
+        once: "Une seule fois",
         daily: "Tous les jours",
         weekdays: "Jours ouvrés",
         weekly: "Hebdomadaire (lundi)",
@@ -73,6 +83,7 @@ function RappelsPage() {
   const [title, setTitle] = useState("");
   const [time, setTime] = useState("06:00");
   const [frequency, setFrequency] = useState<ReminderFrequency>("daily");
+  const [dueDate, setDueDate] = useState("");
   const [parcelId, setParcelId] = useState<string>("");
 
   const openCreate = () => {
@@ -80,6 +91,7 @@ function RappelsPage() {
     setTitle("");
     setTime("06:00");
     setFrequency("daily");
+    setDueDate(algeriaParts(Date.now()).date);
     setParcelId("");
     setOpen(true);
   };
@@ -89,6 +101,7 @@ function RappelsPage() {
     setTitle(r.title);
     setTime(r.time);
     setFrequency(r.frequency);
+    setDueDate(r.dueDate || algeriaParts(Date.now()).date);
     setParcelId(r.parcelId || "");
     setOpen(true);
   };
@@ -98,16 +111,22 @@ function RappelsPage() {
       toast.error(isAr ? "العنوان مطلوب" : "Titre requis");
       return;
     }
-    if (!/^\d{2}:\d{2}$/.test(time)) {
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) {
       toast.error(isAr ? "الوقت غير صالح" : "Heure invalide");
       return;
     }
 
+    if (frequency === "once") {
+      try { if (!dueDate || algeriaInstant(dueDate, time) <= Date.now()) throw Error("Date passée"); }
+      catch { toast.error(isAr ? "اختر تاريخاً ووقتاً مستقبليين" : "Choisissez une date et une heure futures (Algérie)"); return; }
+    }
     if (editingId) {
       update(editingId, {
         title: title.trim(),
         time,
         frequency,
+        dueDate: frequency === "once" ? dueDate : undefined,
+        ...(frequency === "once" ? { lastCheckedAt: undefined } : {}),
         parcelId: parcelId || undefined,
       });
       toast.success(isAr ? "تم تحديث التذكير وجدولة المنبه" : "Rappel modifié et alarme reprogrammée");
@@ -116,6 +135,7 @@ function RappelsPage() {
         title: title.trim(),
         time,
         frequency,
+        dueDate: frequency === "once" ? dueDate : undefined,
         parcelId: parcelId || undefined,
       });
       toast.success(isAr ? "تم إنشاء التذكير وجدولة المنبه" : "Rappel créé et alarme programmée");
@@ -180,6 +200,7 @@ function RappelsPage() {
           : "Alarmes à vérifier chaque matin (filtre, pression, arrosage, traitements)."}
       </p>
 
+      {FARM_LINK_ENABLED && <FarmMemoryPanel isAr={isAr} />}
       <button
         type="button"
         onClick={openCreate}
@@ -231,12 +252,15 @@ function RappelsPage() {
                   onChange={(e) => setFrequency(e.target.value as ReminderFrequency)}
                   className="w-full rounded-xl border bg-card p-3 text-base"
                 >
+                  {FARM_LINK_ENABLED && <option value="once">{FREQ_LABEL.once}</option>}
                   <option value="daily">{FREQ_LABEL.daily}</option>
                   <option value="weekdays">{FREQ_LABEL.weekdays}</option>
                   <option value="weekly">{FREQ_LABEL.weekly}</option>
                 </select>
               </div>
             </div>
+            {frequency === "once" && <div><label htmlFor="memory-date" className="mb-1 block text-sm font-medium">{isAr ? "التاريخ" : "Date (Algérie)"}</label>
+              <input id="memory-date" type="date" value={dueDate} onChange={e => setDueDate(e.target.value)} className="w-full rounded-xl border bg-card p-3 text-base" /></div>}
             <div>
               <label className="mb-1 block text-sm font-medium">
                 {isAr ? "القطعة (اختياري)" : "Parcelle (optionnel)"}
@@ -276,7 +300,7 @@ function RappelsPage() {
       ) : (
         <ul className="space-y-2.5">
           {reminders.map((r) => {
-            const checked = r.lastCheckedAt === today;
+            const checked = r.frequency === "once" ? Boolean(r.lastCheckedAt) : r.lastCheckedAt === today;
             const parcel = parcels.find((p) => p.id === r.parcelId);
             return (
               <li

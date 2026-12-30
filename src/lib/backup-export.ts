@@ -206,6 +206,7 @@ export async function buildBackupExportSnapshot(
 
   // 1. localStorage (lecture seule, clés sensibles exclues)
   const localStorageDump: Record<string, string> = {};
+  const farmQueueKeys: string[] = [];
   const storageRef =
     options.storage !== undefined
       ? options.storage
@@ -216,6 +217,7 @@ export async function buildBackupExportSnapshot(
   if (storageRef) {
     for (let i = 0; i < storageRef.length; i++) {
       const key = storageRef.key(i);
+      if(key&&/^fm-ag-(outbox-v2|reviews-v3):/.test(key)){farmQueueKeys.push(key);continue;}
       if (key && !PRIVATE_KEY_PATTERN.test(key)) {
         localStorageDump[key] = storageRef.getItem(key) ?? "";
       }
@@ -242,15 +244,23 @@ export async function buildBackupExportSnapshot(
   const tablesToRead = options.tables ?? SUPABASE_EXPORT_TABLES;
   const supabaseTables: TableExportEntry[] = [];
   let authenticated = false;
+  let authenticatedUid: string|null=null;
 
   try {
     const { data: sessionData } = await client.auth.getSession();
     authenticated = Boolean(sessionData?.session);
+    const uid=(sessionData?.session as {user?:{id?:string}}|null)?.user?.id;
+    if(uid&&/^[0-9a-f-]{36}$/i.test(uid))authenticatedUid=uid;
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     warnings.push(`Impossible de vérifier la session Supabase : ${msg}`);
   }
 
+  // Queue/revision data are owner-scoped: never include another owner's stored data.
+  for(const key of farmQueueKeys){
+    if(authenticatedUid && (key===`fm-ag-outbox-v2:${authenticatedUid}`||key===`fm-ag-reviews-v3:${authenticatedUid}`))localStorageDump[key]=storageRef?.getItem(key)??"";
+  }
+  if(farmQueueKeys.length&&!authenticatedUid){warnings.push("File agricole exclue : compte non confirmé.");missingResources.push("farm_reminder_queue");}
   if (!authenticated) {
     warnings.push(
       "Session Supabase absente ou hors ligne : les tables distantes n'ont pas été exportées."

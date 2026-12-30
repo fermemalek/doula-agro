@@ -19,8 +19,8 @@ android {
     buildTypes {
         debug {
             if (project.hasProperty('isolatedTestBuild')) {
-                applicationIdSuffix ".test"
-                versionNameSuffix "-ordre006-test"
+                applicationIdSuffix ".test.rappelsv4"
+                versionNameSuffix "-rappels-v4-test"
             }
         }
         release {

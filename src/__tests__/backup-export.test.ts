@@ -100,4 +100,15 @@ describe("FM-EXPORT-009 — backup-export (lecture seule, non destructif)", () =
     expect(snapshot.missingResources).toContain("supabase:farm_members");
     expect(snapshot.warnings.some((w) => w.includes("farm_members"))).toBe(true);
   });
+
+  it("n'exporte que la file agricole du compte authentifié et aucun secret",async()=>{
+    const uid="11111111-1111-4111-8111-111111111111",other="22222222-2222-4222-8222-222222222222";
+    const data=createFakeStorage({["fm-ag-outbox-v2:"+uid]:"[]",["fm-ag-reviews-v3:"+uid]:"[]",["fm-ag-outbox-v2:"+other]:"OTHER_PRIVATE",["fm-ag-reviews-v3:"+other]:"OTHER_PRIVATE","sb-auth-token":"SECRET"});
+    const client={auth:{getSession:async()=>({data:{session:{user:{id:uid}}}})},from:()=>({select:async()=>({data:[],error:null})})};
+    const snap=await buildBackupExportSnapshot({storage:data,readIndexedDB:async()=>[],supabaseClient:client,tables:[]});
+    expect(Object.keys(snap.data.local.localStorage).sort()).toEqual(["fm-ag-outbox-v2:"+uid,"fm-ag-reviews-v3:"+uid].sort());
+    expect(JSON.stringify(snap)).not.toContain("OTHER_PRIVATE");
+    const blocked=await buildBackupExportSnapshot({storage:data,readIndexedDB:async()=>[],supabaseClient:{...client,auth:{getSession:async()=>({data:{session:null}})}},tables:[]});
+    expect(blocked.data.local.localStorage).toEqual({});expect(blocked.missingResources).toContain("farm_reminder_queue");
+  });
 });

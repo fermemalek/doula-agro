@@ -135,8 +135,12 @@ export function NativeNotificationsBridge() {
       const today = todayKey();
 
       for (const r of reminders) {
-        if (!isDueToday(r) || r.time !== currentHHMM) continue;
-        const firedKey = `doula-rem-fired:${r.id}:${today}:${currentHHMM}`;
+        if (r.frequency === "once") {
+          if (!r.active || r.lastCheckedAt || !r.dueDate || isNativePlatform()) continue;
+          const due = Date.parse(r.dueDate + "T" + r.time + ":00+01:00");
+          if (!Number.isFinite(due) || now.getTime() < due) continue;
+        } else if (!isDueToday(r) || r.time !== currentHHMM) continue;
+        const firedKey = r.frequency === "once" ? `doula-rem-fired:${r.id}:${r.dueDate}:${r.time}` : `doula-rem-fired:${r.id}:${today}:${currentHHMM}`;
         try {
           if (localStorage.getItem(firedKey) === "1") continue;
           localStorage.setItem(firedKey, "1");

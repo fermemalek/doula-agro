@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useState, useEffect, useRef } from "react";
 import { formatDateFR, formatDA } from "@/lib/format";
 import {
   Save,
@@ -17,17 +17,25 @@ import {
 import { toast } from "sonner";
 import { useModuleRecords, useModuleActions } from "@/lib/modules-store";
 import { useParcels } from "@/lib/parcel-store";
+import { createPruningPacket, pruningSchedule } from "@/lib/farmReminderProtocol";
 import {
   getVarietyProfileForParcel,
   deleteVarietyCampaignRecord,
   computePruningToBloomDays,
 } from "@/lib/chilling/varietiesConfig";
 
+import { FARM_LINK_ENABLED, farmQueueForSession, flushFarmQueue, flushFarmRevisions, pairFarmDevice, revokeFarmDevice } from "@/lib/farmReminderPairing";
+import { useRole } from "@/lib/role";
+import { FarmRevisionQueue, type RevisionEntry } from "@/lib/farmRevisionQueue";
+import type { FarmReminderQueue, QueueEntry } from "@/lib/farmReminderQueue";
+
 type TailleRecord = {
   id: string;
   createdAt: number;
   date: string;
   typeTaille: string;
+  finHeure?: string;
+  secteur?: string;
   mainOeuvre: string;
   equipements: string;
   total?: number;
@@ -49,6 +57,41 @@ export function TailleModule({ parcelId, canEdit }: { parcelId: string; canEdit:
   const parcels = useParcels();
   const parcel = useMemo(() => parcels.find((p) => p.id === parcelId), [parcels, parcelId]);
   const [catalogTick, setCatalogTick] = useState(0);
+  const {userId,realRole}=useRole();
+  const [queue, setQueue] = useState<FarmReminderQueue|null>(null);
+  const [queueRows, setQueueRows] = useState<QueueEntry[]>([]);
+  const [revisionRows,setRevisionRows]=useState<RevisionEntry[]>([]);
+  const revisions=useMemo(()=>queue?new FarmRevisionQueue(localStorage,queue.uid):null,[queue]);
+  const revisionEnabled=FARM_LINK_ENABLED&&import.meta.env.VITE_FARM_LINK_REVISION_CANDIDATE==="true";
+  const [pairCode,setPairCode] = useState("");
+  const currentOwner=useRef(userId);currentOwner.current=userId;
+  const warned = useRef(new Set<string>());
+  useEffect(()=>{
+    setPairCode("");
+    if(!FARM_LINK_ENABLED||!canEdit||realRole!=="admin"||!userId){setQueue(null);setQueueRows([]);return;}
+    let active=true;
+    void farmQueueForSession(userId).then(q=>{if(active){setQueue(q);setQueueRows(q?.list()??[]);}});
+    return ()=>{active=false;};
+  },[canEdit,userId,realRole]);
+  useEffect(()=>{
+    if(!queue)return;
+    let active=true;
+    const tick=async()=>{
+      // H+4/H+6 local fallback while the AG page is open.
+      const rows=queue.list(); if(active)setQueueRows(rows);
+      for(const row of rows.filter(x=>x.state!=="review"&&x.state!=="received")){
+        const schedule=pruningSchedule(row.packet),phase=Date.now()>=schedule.deadlineMs?"H+6":Date.now()>=schedule.warningMs?"H+4":"";
+        const key=row.packet.sourceId+phase;
+        if(phase&&!warned.current.has(key)){warned.current.add(key);toast.warning(phase+" : "+schedule.title+" — livraison non confirmée");}
+      }
+      if(navigator.onLine){await flushFarmQueue(queue);if(active)setQueueRows(queue.list());
+        if(revisionEnabled&&revisions){await flushFarmRevisions(revisions);if(active)setRevisionRows(revisions.list());}
+      }else if(active&&revisions)setRevisionRows(revisions.list());
+    };
+    void tick();const timer=setInterval(tick,15000);
+    window.addEventListener("online",tick);document.addEventListener("visibilitychange",tick);
+    return()=>{active=false;clearInterval(timer);window.removeEventListener("online",tick);document.removeEventListener("visibilitychange",tick);};
+  },[queue,revisions,revisionEnabled]);
   const varietyProfile = useMemo(() => {
     void catalogTick;
     return getVarietyProfileForParcel(parcel);
@@ -60,6 +103,8 @@ export function TailleModule({ parcelId, canEdit }: { parcelId: string; canEdit:
 
   const [f, setF] = useState({
     date: "",
+    finHeure: "",
+    secteur: "",
     typeTaille: TYPES_TAILLE[0],
     mainOeuvre: "",
     equipements: "",
@@ -73,6 +118,8 @@ export function TailleModule({ parcelId, canEdit }: { parcelId: string; canEdit:
     setEditingId(null);
     setF({
       date: "",
+      finHeure: "",
+      secteur: "",
       typeTaille: TYPES_TAILLE[0],
       mainOeuvre: "",
       equipements: "",
@@ -88,8 +135,12 @@ export function TailleModule({ parcelId, canEdit }: { parcelId: string; canEdit:
 
   function openEditRecord(r: TailleRecord) {
     setEditingId(r.id);
+    const linked=queue?.list().find(x=>x.packet.sourceId===r.id);
+    const baseline=linked&&revisionEnabled?revisions?.baseline(linked.packet):null;
     setF({
-      date: r.date || "",
+      date: baseline?.endDate || r.date || "",
+      finHeure: baseline?.endTime || r.finHeure || "",
+      secteur: baseline?.sector || r.secteur || "",
       typeTaille: r.typeTaille || TYPES_TAILLE[0],
       mainOeuvre: r.mainOeuvre || "",
       equipements: r.equipements || "",
@@ -121,20 +172,70 @@ export function TailleModule({ parcelId, canEdit }: { parcelId: string; canEdit:
       total: charges,
     };
     if (editingId) {
+      const linked=queue?.list().find(x=>x.packet.sourceId===editingId);
+      const baseline=linked&&revisionEnabled?revisions?.baseline(linked.packet):linked?.packet;
+      if(linked&&revisionEnabled&&!baseline){toast.error("Rappel annulé : créer une nouvelle intervention si nécessaire");return;}
+      if(linked && baseline && (baseline.endDate!==f.date||baseline.endTime!==f.finHeure||baseline.sector!==f.secteur)){
+        if(revisionEnabled&&revisions){
+          if(!window.confirm("Envoyer une correction à Assistant Mémoire ? L’ancienne échéance reste active jusqu’à confirmation."))return;
+          try{
+            revisions.request(linked.packet,"correct",createPruningPacket({sourceId:editingId,parcelId,sector:f.secteur,endDate:f.date,endTime:f.finHeure}));
+            setRevisionRows(revisions.list());void flushFarmRevisions(revisions).then(()=>setRevisionRows(revisions.list()));
+            toast.success("Correction en attente de validation AM");resetForm();setFormOpen(false);return;
+          }catch(err){toast.error(String(err));return;}
+        }
+        if(!window.confirm("Ce rappel est lié à Assistant Mémoire. Conserver son échéance et signaler cette correction pour validation manuelle ?"))return;
+        queue?.markReview(editingId,"Correction à valider dans les deux applications");setQueueRows(queue?.list()??[]);
+      }
       update(parcelId, "taille", editingId, payload);
       toast.success("Session de taille mise à jour !");
     } else {
-      add(parcelId, "taille", payload);
+      const id=crypto.randomUUID();
+      add(parcelId, "taille", {...payload,id});
+      if(FARM_LINK_ENABLED && realRole==="admin" && f.finHeure && f.secteur){
+        try{
+          if(!queue)throw new Error("Compte non jumelé : rappel non livré. Exporter le fichier.");
+          queue.enqueue(createPruningPacket({sourceId:id,parcelId,sector:f.secteur,endDate:f.date,endTime:f.finHeure}));
+          setQueueRows(queue.list());void flushFarmQueue(queue).then(()=>setQueueRows(queue.list()));
+        }catch(err){toast.error(err instanceof Error?err.message:"Rappel non livré : exporter le fichier.");}
+      }
       toast.success("Session de taille enregistrée !");
     }
     resetForm();
     setFormOpen(false);
   }
 
+  function exportReminder(r: TailleRecord) {
+    try {
+      const packet = createPruningPacket({
+        sourceId: r.id, parcelId, sector: r.secteur || "",
+        endDate: r.date, endTime: r.finHeure || "",
+      });
+      const { due } = pruningSchedule(packet);
+      const url = URL.createObjectURL(new Blob([JSON.stringify(packet, null, 2)], {type: "application/json"}));
+      const a = document.createElement("a");
+      a.href = url; a.download = `FM-rappel-taille-${r.id}.json`;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      toast.success(`Rappel exporté : échéance ${due.date} à ${due.time}. À importer dans Assistant Mémoire.`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Rappel non exporté");
+    }
+  }
+
   const cls = "rounded border border-input bg-background px-2 py-1 text-sm w-full";
 
   return (
     <div className="space-y-4">
+      {FARM_LINK_ENABLED && canEdit && realRole==="admin" && <section className="rounded border p-3 text-sm space-y-2">
+        <h3 className="font-bold">Liaison Assistant Mémoire — essai isolé</h3>
+        <p>Fin réelle + secteur : mise en file durable. « Reçu » uniquement après accusé du téléphone. Sans réseau, conserver le rappel local ; alertes ici seulement tant que cette page est ouverte.</p>
+        <button type="button" className="rounded border p-2" onClick={async()=>{try{const uid=userId;const code=await pairFarmDevice();if(currentOwner.current===uid)setPairCode(code);}catch(err){toast.error(String(err));}}}>Jumeler un téléphone</button>
+        <button type="button" className="rounded border p-2 ml-2" onClick={async()=>{if(!window.confirm("Révoquer l'accès agricole de ce téléphone ?"))return;try{await revokeFarmDevice();setPairCode("");toast.success("Accès révoqué");}catch(err){toast.error(String(err));}}}>Révoquer le jumelage</button>
+        {pairCode&&<div><p>Code privé valable 30 jours. Ne pas partager hors du téléphone à jumeler.</p><input aria-label="Code de jumelage privé" readOnly value={pairCode} className="w-full font-mono"/><button onClick={()=>setPairCode("")}>Masquer</button></div>}
+        {revisionEnabled&&revisionRows.filter(r=>r.event.oldPacket.parcelId===parcelId).map(r=><p key={r.event.requestId} className="font-semibold">{r.event.action==="correct"?"Correction":"Annulation"} v{r.event.revision} · {r.event.oldPacket.sector} — {r.state==="accepted"?"Validée dans AM":r.state==="rejected"?"Refusée dans AM":"Décision AM en attente"} {r.event.newPacket?" · échéance proposée "+pruningSchedule(r.event.newPacket).due.time:""} {r.error||""}</p>)}
+        {queueRows.filter(r=>r.packet.parcelId===parcelId).map(r=><p key={r.packet.sourceId}>{r.packet.sector} — {r.state==="received"?"Reçu par Assistant Mémoire":r.state==="sent"?"Publié, réception non confirmée":r.state==="review"?"Révision manuelle requise":"Non livré"} · échéance {pruningSchedule(r.packet).due.time} {r.error||""}</p>)}
+      </section>}
       {/* Historique de taille issu du référentiel variétal de l'espèce */}
       {varietyProfile && (
         <div className="rounded-xl border border-primary/25 bg-primary/5 p-4 space-y-2.5">
@@ -284,6 +385,14 @@ export function TailleModule({ parcelId, canEdit }: { parcelId: string; canEdit:
               </select>
             </div>
             <div>
+              <label className="text-[10px] uppercase font-bold text-muted-foreground">Heure réelle de fin (Algérie)</label>
+              <input type="time" aria-label="Heure réelle de fin" value={f.finHeure} onChange={(e) => setF({ ...f, finHeure: e.target.value })} className={cls} />
+            </div>
+            <div>
+              <label className="text-[10px] uppercase font-bold text-muted-foreground">Secteur / zone taillée</label>
+              <input aria-label="Secteur taillé" value={f.secteur} maxLength={100} onChange={(e) => setF({ ...f, secteur: e.target.value })} className={cls} placeholder="Ex : secteur 1" />
+            </div>
+            <div>
               <label className="text-[10px] uppercase font-bold text-muted-foreground">Main d&apos;œuvre (DA)</label>
               <input
                 value={f.mainOeuvre}
@@ -408,7 +517,19 @@ export function TailleModule({ parcelId, canEdit }: { parcelId: string; canEdit:
                           </button>
                           <button
                             type="button"
-                            onClick={() => remove(parcelId, "taille", r.id)}
+                            onClick={() => {
+                              const linked=queue?.list().find(x=>x.packet.sourceId===r.id);
+                              if(linked){
+                                if(revisionEnabled&&revisions){
+                                  if(!window.confirm("Demander l’annulation dans Assistant Mémoire ? L’historique et l’alerte restent jusqu’à décision."))return;
+                                  try{revisions.request(linked.packet,"cancel",null);setRevisionRows(revisions.list());void flushFarmRevisions(revisions).then(()=>setRevisionRows(revisions.list()));toast.success("Annulation en attente");}catch(err){toast.error(String(err));}
+                                  return;
+                                }
+                                if(!window.confirm("Le rappel reçu restera actif. Signaler son annulation pour contrôle manuel avant suppression de cette session ?"))return;
+                                queue?.markReview(r.id,"Annulation à valider dans Assistant Mémoire");setQueueRows(queue?.list()??[]);
+                              }
+                              remove(parcelId, "taille", r.id);
+                            }}
                             title="Supprimer cette session"
                             className="p-1 rounded-md text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition cursor-pointer"
                           >
@@ -422,6 +543,13 @@ export function TailleModule({ parcelId, canEdit }: { parcelId: string; canEdit:
                     <span>Main d&apos;œuvre : {formatDA(parseFloat(r.mainOeuvre) || 0)}</span>
                     <span>Équipements : {formatDA(parseFloat(r.equipements) || 0)}</span>
                   </div>
+                  {r.finHeure && r.secteur && <p className="mt-1 text-xs">Fin : {r.finHeure} · {r.secteur}</p>}
+                  {canEdit && (
+                    <button type="button" disabled={!r.finHeure || !r.secteur} onClick={() => exportReminder(r)}
+                      className="mt-2 rounded border px-2 py-1 text-xs font-bold disabled:opacity-50">
+                      Exporter rappel H+6 vers Assistant Mémoire
+                    </button>
+                  )}
                   {r.notes && <p className="mt-1 text-xs italic text-muted-foreground">{r.notes}</p>}
                   {r.photo && <img src={r.photo} alt="" className="mt-2 h-20 rounded object-cover" />}
                 </li>

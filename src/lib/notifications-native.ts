@@ -456,7 +456,13 @@ const SYNCED_REMINDER_IDS_KEY = "doula-synced-reminder-alarm-ids";
 export function computeNextReminderDate(r: Reminder, from: Date = new Date()): Date | null {
   if (!r.active || !/^\d{2}:\d{2}$/.test(r.time)) return null;
   const [hh, mm] = r.time.split(":").map(Number);
-  if (Number.isNaN(hh) || Number.isNaN(mm)) return null;
+  if (Number.isNaN(hh) || Number.isNaN(mm) || hh > 23 || mm > 59) return null;
+  if (r.frequency === "once") {
+    if (r.lastCheckedAt || !r.dueDate || !/^\d{4}-\d{2}-\d{2}$/.test(r.dueDate)) return null;
+    const candidate = new Date(r.dueDate + "T" + r.time + ":00+01:00");
+    const roundTrip = Number.isFinite(candidate.getTime()) ? new Date(candidate.getTime() + 3600000).toISOString().slice(0, 16) : "";
+    return roundTrip === r.dueDate + "T" + r.time && candidate.getTime() > from.getTime() + 1000 ? candidate : null;
+  }
 
   for (let offsetDays = 0; offsetDays <= 7; offsetDays++) {
     const candidate = new Date(

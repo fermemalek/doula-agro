@@ -6,7 +6,7 @@ const KEY = "doula-reminders";
 const CLOUD_ROW_ID = "__SYSTEM_FARM_REMINDERS__";
 const FARM_ID = "00000000-0000-0000-0000-000000000001";
 
-export type ReminderFrequency = "daily" | "weekdays" | "weekly";
+export type ReminderFrequency = "daily" | "weekdays" | "weekly" | "once";
 
 export interface Reminder {
   id: string;
@@ -14,6 +14,7 @@ export interface Reminder {
   time: string; // "HH:mm"
   frequency: ReminderFrequency;
   parcelId?: string;
+  dueDate?: string; // YYYY-MM-DD for a single written reminder
   active: boolean;
   lastCheckedAt?: string; // Local date "YYYY-MM-DD"
   createdAt: number;
@@ -179,6 +180,7 @@ export function todayKey(): string {
 
 export function isDueToday(r: Reminder): boolean {
   if (!r || typeof r !== "object" || !r.active) return false;
+  if (r.frequency === "once") return Boolean(r.dueDate && r.dueDate <= todayKey() && !r.lastCheckedAt);
   const day = new Date().getDay(); // 0=Sun..6=Sat
   if (r.frequency === "daily") return true;
   if (r.frequency === "weekdays") return day >= 1 && day <= 5;

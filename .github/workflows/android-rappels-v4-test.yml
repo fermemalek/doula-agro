@@ -1,0 +1,56 @@
+name: Doula Agro Rappels V4 Android isolated test artifact
+on:
+  push:
+    branches: [test/rappels-memoire-v4-20261230]
+permissions:
+  contents: read
+jobs:
+  sandbox:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    env:
+      VITE_ISOLATED_TEST_MODE: "true"
+      VITE_FARM_LINK_CANDIDATE: "true"
+      VITE_FARM_LINK_REVISION_CANDIDATE: "true"
+      VITE_SUPABASE_URL: "https://rappels-v4-test.invalid"
+      VITE_SUPABASE_PUBLISHABLE_KEY: "fictional-only"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Guard exact sandbox branch
+        run: test "$GITHUB_REF_NAME" = "test/rappels-memoire-v4-20261230"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v4
+      - run: npm ci
+      - run: npx tsc --noEmit && npm test
+      - run: npm run build:mobile
+      - run: npx cap sync android
+      - name: Artifact only, isolated ID
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug -PisolatedTestBuild --no-daemon
+      - name: Validate APK package and signature
+        run: |
+          cp android/app/build/outputs/apk/debug/doula-agro-debug.apk Doula_Agro_Rappels_V4_TEST.apk
+          BUILD_TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$BUILD_TOOLS/apksigner" verify --verbose --print-certs Doula_Agro_Rappels_V4_TEST.apk | tee apk-signature.txt
+          "$BUILD_TOOLS/aapt2" dump badging Doula_Agro_Rappels_V4_TEST.apk | tee apk-badging.txt
+          grep -q "name='com.fermemalek.doulaagro.test.rappelsv4'" apk-badging.txt
+          sha256sum Doula_Agro_Rappels_V4_TEST.apk | tee SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: doula-agro-rappels-v4-isolated-apk
+          path: |
+            Doula_Agro_Rappels_V4_TEST.apk
+            apk-signature.txt
+            apk-badging.txt
+            SHA256SUMS.txt
+          retention-days: 7
+          if-no-files-found: error

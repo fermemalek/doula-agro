@@ -1,7 +1,7 @@
 <?xml version='1.0' encoding='utf-8'?>
 <resources>
-    <string name="app_name">Doula Agro</string>
-    <string name="title_activity_main">Doula Agro</string>
+    <string name="app_name">Doula Agro Rappels TEST V4</string>
+    <string name="title_activity_main">Doula Agro Rappels TEST V4</string>
     <string name="package_name">com.fermemalek.doulaagro</string>
     <string name="custom_url_scheme">com.fermemalek.doulaagro</string>
 </resources>
