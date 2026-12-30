@@ -30,10 +30,11 @@ describe("FM-EXPORT-009 — backup-export (lecture seule, non destructif)", () =
   });
 
   it("exclut les clés sensibles, calcule un SHA-256 vérifiable et n'effectue aucune écriture", async () => {
-    const selectMock = vi.fn(async () => ({
-      data: [{ id: "p1", name: "Parcelle test" }],
-      error: null,
+    const rangeMock = vi.fn(async () => ({
+      data: [{ id: "p1", name: "Parcelle test" }], error: null, count: 1,
     }));
+    const orderMock = vi.fn(() => ({ range: rangeMock }));
+    const selectMock = vi.fn(() => ({ order: orderMock }));
     const fromMock = vi.fn(() => ({ select: selectMock }));
     const fakeSupabase: ReadOnlySupabaseClient = {
       auth: {
@@ -51,7 +52,7 @@ describe("FM-EXPORT-009 — backup-export (lecture seule, non destructif)", () =
         "user_password": "MUST_NOT_APPEAR",
       }),
       readIndexedDB: async () => [
-        { name: "doula_offline", stores: { outbox: [{ id: "op1" }] }, rowCount: 1 },
+        { name: "ff_offline_v1", stores: { outbox: [{ id: "op1" }], photos_outbox: [], conflict_log: [] }, rowCount: 1 },
       ],
       supabaseClient: fakeSupabase,
       tables: ["parcels", "module_records"],
@@ -65,7 +66,9 @@ describe("FM-EXPORT-009 — backup-export (lecture seule, non destructif)", () =
     expect(snapshot.inventory.supabaseRowCount).toBe(2);
     expect(snapshot.checksums.payloadSha256).toMatch(/^[a-f0-9]{64}$/);
     expect(fromMock).toHaveBeenCalledTimes(2);
-    expect(selectMock).toHaveBeenCalledWith("*");
+    expect(selectMock).toHaveBeenCalledWith("*", { count: "exact" });
+    expect(orderMock).toHaveBeenCalledWith("id", { ascending: true });
+    expect(rangeMock).toHaveBeenCalledWith(0, 499);
     // Storage photos non incluses -> jamais "complete" à tort
     expect(snapshot.completeness).toBe("partial");
     expect(snapshot.missingResources).toContain("supabase_storage_files");
@@ -80,10 +83,14 @@ describe("FM-EXPORT-009 — backup-export (lecture seule, non destructif)", () =
         getSession: vi.fn(async () => ({ data: { session: { user: { id: "u1" } } } })),
       },
       from: (table: string) => ({
-        select: async () =>
-          table === "farm_members"
-            ? { data: null, error: { message: "permission denied for table farm_members" } }
-            : { data: [{ id: "1" }], error: null },
+        select: () => ({
+          order: () => ({
+            range: async () =>
+              table === "parcel_predictions"
+                ? { data: null, error: { message: "permission denied for table parcel_predictions", code: "42501" }, count: null }
+                : { data: [{ id: "1" }], error: null, count: 1 },
+          }),
+        }),
       }),
     };
 
@@ -91,13 +98,13 @@ describe("FM-EXPORT-009 — backup-export (lecture seule, non destructif)", () =
       storage: createFakeStorage({}),
       readIndexedDB: async () => [],
       supabaseClient: fakeSupabase,
-      tables: ["parcels", "farm_members"],
+      tables: ["parcels", "parcel_predictions"],
     });
 
     expect(snapshot.completeness).toBe("partial");
     expect(snapshot.inventory.supabaseTablesOk).toBe(1);
     expect(snapshot.inventory.supabaseTablesFailed).toBe(1);
-    expect(snapshot.missingResources).toContain("supabase:farm_members");
-    expect(snapshot.warnings.some((w) => w.includes("farm_members"))).toBe(true);
+    expect(snapshot.missingResources).toContain("supabase:parcel_predictions");
+    expect(snapshot.warnings.some((w) => w.includes("parcel_predictions"))).toBe(true);
   });
 });

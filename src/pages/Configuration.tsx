@@ -45,10 +45,12 @@ function ConfigPage() {
   const [resetting, setResetting] = useState(false);
   const [exportBusy, setExportBusy] = useState(false);
   const [exportNote, setExportNote] = useState<string | null>(null);
+  const [exportWarnings, setExportWarnings] = useState<string[]>([]);
 
   const onExportBackup = async () => {
     setExportBusy(true);
     setExportNote(null);
+    setExportWarnings([]);
     try {
       const res = await downloadBackupExport();
       const partialMsg =
@@ -59,12 +61,14 @@ function ConfigPage() {
           : lang === "ar"
             ? `تم التصدير بنجاح — SHA-256: ${res.checksumSha256.slice(0, 12)}…`
             : `Export terminé — SHA-256 : ${res.checksumSha256.slice(0, 12)}…`;
+      setExportWarnings(res.warnings);
       setExportNote(`${res.fileName} — ${partialMsg}`);
-      toast.success(
-        lang === "ar"
-          ? `تم تنزيل ملف النسخة الاحتياطية (${res.fileName})`
-          : `Export téléchargé (${res.fileName})`
-      );
+      if (res.completeness === "partial") {
+        toast.warning(lang === "ar" ? "تم تنزيل تصدير جزئي؛ لا تستعد البيانات منه دون تحقق." :
+          "Export partiel téléchargé ; ne pas réinitialiser l’application sur cette seule archive.");
+      } else {
+        toast.success(lang === "ar" ? `تم تنزيل الملف (${res.fileName})` : `Export téléchargé (${res.fileName})`);
+      }
     } catch (error) {
       toast.error(
         error instanceof Error
@@ -287,8 +291,8 @@ function ConfigPage() {
           </h2>
           <p className="text-xs text-muted-foreground">
             {lang === "ar"
-              ? "تنزيل نسخة للقراءة فقط (JSON) من البيانات المحلية والجداول المتاحة لحسابك، مع بصمة SHA-256. لا يتم حذف أو تعديل أو استعادة أي بيانات. صور Supabase Storage غير مضمّنة."
-              : "Télécharge une archive JSON indépendante et horodatée (lecture seule, avec empreinte SHA-256) des données locales et des tables accessibles à votre session. Aucune suppression, modification ni restauration. Les photos Supabase Storage ne sont pas incluses."}
+              ? "تنزيل ملف JSON خاص بـ Doula Agro فقط مع بصمة SHA-256. لا يتضمن الرموز السرية أو التطبيقات الأخرى. البيانات المرئية للحساب فقط؛ لا يشمل الصور ولم يتم التحقق من الاستعادة. لا تحذف أو تعيد ضبط التطبيق بناءً على هذا الملف وحده."
+              : "Archive JSON privée et horodatée, limitée à Doula Agro (SHA-256, lecture seule). Les autres applications et secrets sont exclus. Seules les lignes visibles par votre session sont vérifiées ; les photos et la restauration complète ne le sont pas. Ne réinitialisez pas sur la seule foi de ce fichier."}
           </p>
           <Button
             type="button"
@@ -307,7 +311,19 @@ function ConfigPage() {
                 : "Sauvegarder / Exporter (JSON)"}
           </Button>
           {exportNote && (
-            <p className="text-xs text-muted-foreground break-all">{exportNote}</p>
+            <div aria-live="polite">
+              <p className="text-xs text-muted-foreground break-all">{exportNote}</p>
+              {exportWarnings.length > 0 && (
+                <details className="text-xs text-amber-800 mt-2">
+                  <summary className="cursor-pointer font-semibold">
+                    {lang === "ar" ? "تفاصيل التصدير الجزئي" : "Détails de cet export partiel"}
+                  </summary>
+                  <ul className="list-disc pl-4 mt-1 space-y-1">
+                    {exportWarnings.map((message, i) => <li key={i}>{message}</li>)}
+                  </ul>
+                </details>
+              )}
+            </div>
           )}
         </Card>
 
