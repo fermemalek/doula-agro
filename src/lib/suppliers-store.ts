@@ -71,9 +71,26 @@ function mapToDb(p: SupplierPurchase) {
   };
 }
 
+function dbChanges(original: SupplierPurchase, changed: SupplierPurchase, allowDateEdit = false) {
+  const before = mapToDb(original);
+  const after = mapToDb(changed);
+  return Object.fromEntries(Object.entries(after).filter(([key, value]) =>
+    key !== "id" && key !== "farm_id" && (allowDateEdit || key !== "purchase_date") &&
+    before[key as keyof typeof before] !== value
+  ));
+}
+
 function safeParseFloat(val: any): number {
   const n = parseFloat(val);
   return isNaN(n) ? 0 : n;
+}
+
+// These rows belong to other stores; they are never supplier purchases.
+function isTechnicalPurchase(p: SupplierPurchase): boolean {
+  return (p.id || "").startsWith("__SYSTEM_") ||
+    (p.supplierName || "").startsWith("__SYSTEM_") ||
+    (p.id || "").startsWith("del_reco_") ||
+    (p.supplierName || "").startsWith("sys-");
 }
 
 function cleanBuggyPurchases(sourceList: SupplierPurchase[]): { clean: SupplierPurchase[]; removed: SupplierPurchase[] } {
@@ -82,9 +99,7 @@ function cleanBuggyPurchases(sourceList: SupplierPurchase[]): { clean: SupplierP
     // 1. Filtrer les marqueurs techniques internes ou enregistrements de suppression
     if (
       !p.supplierName ||
-      p.supplierName.startsWith("__SYSTEM_") ||
-      p.supplierName.startsWith("sys-") ||
-      p.id.startsWith("del_reco_") ||
+      isTechnicalPurchase(p) ||
       (p.quantity <= 0 && p.totalCost <= 0)
     ) {
       removed.push(p);
@@ -187,7 +202,7 @@ export function reconcilePurchases(sourceList: SupplierPurchase[]): { clean: Sup
   return { clean: list, changedItems };
 }
 
-function ensureAgrimaxPurchases(sourceList: SupplierPurchase[]): { merged: SupplierPurchase[]; added: SupplierPurchase[] } {
+function ensureAgrimaxPurchases(sourceList: SupplierPurchase[], authoritative = false): { merged: SupplierPurchase[]; added: SupplierPurchase[] } {
   const existingIds = new Set(sourceList.map((p) => p.id));
   const added: SupplierPurchase[] = [];
 
@@ -201,7 +216,7 @@ function ensureAgrimaxPurchases(sourceList: SupplierPurchase[]): { merged: Suppl
         added.push({ ...item });
       }
     }
-    if (typeof window !== "undefined") {
+    if (authoritative && typeof window !== "undefined") {
       localStorage.setItem(AGRIMAX_SEED_KEY, "1");
     }
   }
@@ -230,45 +245,12 @@ function load() {
     purchases = [];
   }
 
-  // 1. Nettoyage automatique des enregistrements aberrants générés par l'ancien bug de volume
-  const { clean, removed } = cleanBuggyPurchases(purchases);
-  purchases = clean;
-  if (removed.length > 0) {
-    void (async () => {
-      try {
-        const { data: s } = await supabase.auth.getSession();
-        if (!s?.session) return;
-        for (const b of removed) {
-          await supabase.from("supplier_purchases" as any).delete().eq("id" as never, b.id as never);
-        }
-      } catch { }
-    })();
-  }
+  // Local cache may be stale. Loading it must never delete or overwrite cloud rows.
+  // Keep the existing business view and defer migration writes until a successful fetch.
+  const { clean } = cleanBuggyPurchases(purchases);
+  const { merged } = ensureAgrimaxPurchases(clean);
+  purchases = reconcilePurchases(merged).clean;
 
-  // 2. Alimentation automatique des achats réels fournisseur Agrimax
-  const { merged: withAgrimax, added: addedAgrimax } = ensureAgrimaxPurchases(purchases);
-  purchases = withAgrimax;
-
-  // 3. Réalignement strict des achats de recommandations (Acheté = Consommé = Validé, Restant = 0)
-  const { clean: reconciled, changedItems } = reconcilePurchases(purchases);
-  if (changedItems.length > 0 || removed.length > 0 || addedAgrimax.length > 0) {
-    purchases = reconciled;
-    if (typeof window !== "undefined") {
-      localStorage.setItem(KEY, JSON.stringify(purchases));
-    }
-    const toSync = [...addedAgrimax, ...changedItems];
-    if (toSync.length > 0) {
-      void (async () => {
-        try {
-          const { data: s } = await supabase.auth.getSession();
-          if (!s?.session) return;
-          for (const item of toSync) {
-            await supabase.from("supplier_purchases" as any).upsert(mapToDb(item) as never, { onConflict: "id" });
-          }
-        } catch { }
-      })();
-    }
-  }
 }
 load();
 
@@ -336,30 +318,33 @@ async function fetchOnline() {
       .order("purchase_date" as any, { ascending: false });
     if (!error && dbData) {
       const mapped = dbData.map(mapFromDb);
-      const { clean, removed } = cleanBuggyPurchases(mapped);
+      // Filtering technical or legacy rows is a presentation operation, not a deletion.
+      const { clean } = cleanBuggyPurchases(mapped);
       const { clean: reconciled, changedItems } = reconcilePurchases(clean);
-
-      // Supabase est la source de vérité autoritaire (empêche un autre PC de ré-uploader de vieux achats effacés).
-      // On s'assure uniquement que les 34 factures réelles Agrimax sont présentes.
-      const { merged: withAgrimax, added: addedAgrimax } = ensureAgrimaxPurchases(reconciled);
+      const { merged: withAgrimax, added: addedAgrimax } = ensureAgrimaxPurchases(reconciled, true);
 
       purchases = withAgrimax;
       persist();
 
-      for (const item of [...changedItems, ...addedAgrimax]) {
-        void (async () => {
-          try {
-            await supabase.from("supplier_purchases" as any).upsert(mapToDb(item) as never, { onConflict: "id" });
-          } catch { }
-        })();
-      }
-
-      if (removed.length > 0) {
-        for (const b of removed) {
-          try {
-            await supabase.from("supplier_purchases" as any).delete().eq("id" as never, b.id as never);
-          } catch { }
+      // Existing migrations remain available, but cannot overwrite purchase_date or
+      // recreate existing records. Use only changed reconciliation fields.
+      for (const item of changedItems) {
+        const original = clean.find(p => p.id === item.id);
+        if (original) {
+          const patch = dbChanges(original, item);
+          if (Object.keys(patch).length) {
+            try {
+              await supabase.from("supplier_purchases" as any).update(patch as never).eq("id" as never, item.id as never);
+            } catch { }
+          }
         }
+      }
+      for (const item of addedAgrimax) {
+        try {
+          await supabase.from("supplier_purchases" as any).upsert(mapToDb(item) as never, {
+            onConflict: "id", ignoreDuplicates: true,
+          });
+        } catch { }
       }
     }
   } catch (err) {
@@ -389,7 +374,7 @@ if (typeof window !== "undefined") {
         const { eventType, new: newRecord, old: oldRecord } = payload;
         if (eventType === "INSERT") {
           const mapped = mapFromDb(newRecord);
-          if (!purchases.some((p) => p.id === mapped.id)) {
+          if (!isTechnicalPurchase(mapped) && !purchases.some((p) => p.id === mapped.id)) {
             purchases.unshift(mapped);
             purchases = [...purchases];
             persist();
@@ -397,7 +382,7 @@ if (typeof window !== "undefined") {
         } else if (eventType === "UPDATE") {
           const mapped = mapFromDb(newRecord);
           const idx = purchases.findIndex((p) => p.id === mapped.id);
-          if (idx >= 0) {
+          if (idx >= 0 && !isTechnicalPurchase(mapped)) {
             purchases[idx] = mapped;
             purchases = [...purchases];
             persist();
@@ -547,7 +532,10 @@ export function useSupplierActions() {
   const updatePurchase = useCallback((id: string, patch: Partial<SupplierPurchase>) => {
     const idx = purchases.findIndex((p) => p.id === id);
     if (idx >= 0) {
-      const updated = { ...purchases[idx], ...patch };
+      const original = purchases[idx];
+      const updated = { ...original, ...patch };
+      const changes = dbChanges(original, updated, Object.prototype.hasOwnProperty.call(patch, "purchaseDate"));
+      if (Object.keys(changes).length === 0) return;
       purchases = purchases.map((p, i) => (i === idx ? updated : p));
       persist();
 
@@ -556,7 +544,7 @@ export function useSupplierActions() {
         try {
           const { error } = await supabase
             .from("supplier_purchases" as any)
-            .update(mapToDb(updated) as never)
+            .update(changes as never)
             .eq("id" as never, id as never);
           if (!error) directDone = true;
         } catch (err) {
@@ -569,7 +557,7 @@ export function useSupplierActions() {
             record_id: id,
             payload: {
               id,
-              patch: mapToDb(updated),
+              patch: changes,
             },
           });
         }
@@ -623,14 +611,19 @@ export function useSupplierActions() {
   }, []);
 
   const realignPurchases = useCallback(() => {
-    const { clean, changedItems } = reconcilePurchases(purchases);
+    const originals = purchases;
+    const { clean, changedItems } = reconcilePurchases(originals);
     if (changedItems.length > 0) {
       purchases = clean;
       persist();
       for (const item of changedItems) {
         void (async () => {
           try {
-            await supabase.from("supplier_purchases" as any).upsert(mapToDb(item) as never, { onConflict: "id" });
+            const original = originals.find(p => p.id === item.id);
+            if (!original) return;
+            const changes = dbChanges(original, item);
+            if (!Object.keys(changes).length) return;
+            await supabase.from("supplier_purchases" as any).update(changes as never).eq("id" as never, item.id as never);
           } catch { }
         })();
       }

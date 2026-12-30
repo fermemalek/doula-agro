@@ -28,7 +28,7 @@ function createIsolatedBlockFetch(): typeof fetch {
   };
 }
 
-function createSupabaseClient() {
+function resolveSupabaseCredentials() {
   // Use import.meta.env for client-side (Vite build-time replacement)
   // Fall back to process.env for SSR (server-side rendering)
   const DEFAULT_URL = "https://krmvdahejfczrziobesi.supabase.co";
@@ -48,8 +48,26 @@ function createSupabaseClient() {
         "[ISOLATED TEST MODE] Refus explicite : VITE_SUPABASE_URL pointe vers la base de production."
       );
     }
-    const isLocalInvalidMock = envUrl.includes(".invalid");
-    return createClient<Database>(envUrl, envKey, {
+    return { url: envUrl, key: envKey };
+  }
+  return { url: envUrl || DEFAULT_URL, key: envKey || DEFAULT_KEY };
+}
+
+// For account-management actions, never replace the primary persisted session,
+// and never instantiate a second auth client in isolated test mode.
+export function createTemporaryAuthClient() {
+  if (IS_ISOLATED_TEST_MODE) return null;
+  const { url, key } = resolveSupabaseCredentials();
+  return createClient<Database>(url, key, {
+    auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+  });
+}
+
+function createSupabaseClient() {
+  const { url: SUPABASE_URL, key: SUPABASE_PUBLISHABLE_KEY } = resolveSupabaseCredentials();
+  if (IS_ISOLATED_TEST_MODE) {
+    const isLocalInvalidMock = SUPABASE_URL.includes(".invalid");
+    return createClient<Database>(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
       auth: {
         storage: typeof window !== 'undefined' ? localStorage : undefined,
         persistSession: true,
@@ -58,9 +76,6 @@ function createSupabaseClient() {
       ...(isLocalInvalidMock ? { global: { fetch: createIsolatedBlockFetch() } } : {}),
     });
   }
-
-  const SUPABASE_URL = envUrl || DEFAULT_URL;
-  const SUPABASE_PUBLISHABLE_KEY = envKey || DEFAULT_KEY;
 
   if (!SUPABASE_URL || !SUPABASE_PUBLISHABLE_KEY) {
     const missing = [

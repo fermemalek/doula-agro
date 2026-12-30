@@ -2,8 +2,7 @@ import { useNavigate } from "@/lib/router-compat";
 import { Navigate } from "react-router-dom";
 import { useDisplayRole } from "@/lib/display-role";
 import { useEffect, useState } from "react";
-import { createClient } from "@supabase/supabase-js";
-import { supabase } from "@/integrations/supabase/client";
+import { supabase, createTemporaryAuthClient } from "@/integrations/supabase/client";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
@@ -45,17 +44,9 @@ import {
 } from "@/lib/avatars";
 import { buildAuthAlias } from "@/pages/Login";
 
-const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL;
-const SUPABASE_PUBLISHABLE_KEY = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
-
-// Client temporaire dédié à la création d'utilisateurs sans affecter la session actuelle de l'administrateur.
-const tempClient = createClient(SUPABASE_URL || "", SUPABASE_PUBLISHABLE_KEY || "", {
-  auth: {
-    persistSession: false,
-    autoRefreshToken: false,
-    detectSessionInUrl: false,
-  },
-});
+// Use the same resolved configuration as the primary client; no eager client
+// against an empty URL when the production build uses configured fallbacks.
+const tempClient = createTemporaryAuthClient();
 
 interface UserItem {
   id: string;
@@ -162,7 +153,7 @@ function ManageUsersContent() {
       const orphanUserIds = (roles ?? [])
         .map((r) => r.user_id)
         .filter((uid) => !validProfileIds.has(uid));
-      if (orphanUserIds.length > 0) {
+      if (tempClient && orphanUserIds.length > 0) {
         await supabase.from("user_roles").delete().in("user_id", orphanUserIds);
       }
 
@@ -220,6 +211,10 @@ function ManageUsersContent() {
 
   const handleCreateUser = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!tempClient) {
+      toast.error(isAr ? "إدارة الحسابات معطّلة في وضع الاختبار المعزول." : "Gestion des comptes désactivée en mode test isolé.");
+      return;
+    }
     if (creating) return;
 
     if (!username.trim() || !fullName.trim() || !password.trim()) {
@@ -334,6 +329,10 @@ function ManageUsersContent() {
   };
 
   const handleSaveEdit = async () => {
+    if (!tempClient) {
+      toast.error(isAr ? "إدارة الحسابات معطّلة في وضع الاختبار المعزول." : "Gestion des comptes désactivée en mode test isolé.");
+      return;
+    }
     if (!editingUser) return;
     if (!editFullName.trim()) {
       toast.error(isAr ? "الاسم الكامل مطلوب." : "Le nom complet ne peut pas être vide.");
@@ -471,6 +470,10 @@ function ManageUsersContent() {
   };
 
   const handleDeleteUser = async (userId: string) => {
+    if (!tempClient) {
+      toast.error(isAr ? "إدارة الحسابات معطّلة في وضع الاختبار المعزول." : "Gestion des comptes désactivée en mode test isolé.");
+      return;
+    }
     if (userId === session?.user?.id) {
       toast.error(isAr ? "لا يمكنك حذف حسابك الشخصي." : "Vous ne pouvez pas supprimer votre propre compte.");
       return;

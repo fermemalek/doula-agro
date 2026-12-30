@@ -34,5 +34,14 @@ jobs:
       - name: Install Playwright Chromium browser
         run: npx playwright install chromium --with-deps
 
+      - name: Smoke default build without network
+        run: npx playwright test --grep "Démarrage hors réseau" --reporter=list
+
+      - name: Compile isolated E2E build (fictitious backend, no production credentials)
+        env:
+          VITE_SUPABASE_URL: "https://ag-webfix.invalid"
+          VITE_SUPABASE_PUBLISHABLE_KEY: "sb_publishable_fictitious"
+        run: npx vite build
+
       - name: Run Playwright E2E (Mobile 360×800, FR/AR RTL & User Flows)
         run: npx playwright test --reporter=list

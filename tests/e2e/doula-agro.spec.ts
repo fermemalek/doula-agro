@@ -1,7 +1,21 @@
 import { test, expect, type Page } from "@playwright/test";
 
 const MOCK_USER_ID = "00000000-0000-0000-0000-000000000099";
-const SUPABASE_AUTH_KEY = "sb-krmvdahejfczrziobesi-auth-token";
+// The E2E build explicitly points to this fictitious URL, never the farm.
+const MOCK_SUPABASE_ORIGIN = "https://ag-webfix.invalid";
+const SUPABASE_AUTH_KEY = "sb-ag-webfix-auth-token";
+const FIXED_NOW = new Date("2026-04-19T10:00:00+01:00");
+const MOCK_ROLE_EMAIL = { ingenieur: "qa-ingenieur@example.invalid", admin: "qa-admin-fermemalek@example.invalid", executant: "qa-executant@example.invalid" };
+
+async function isolateNetwork(page: Page) {
+  const origin = new URL(test.info().project.use.baseURL!).origin;
+  await page.context().route("**/*", (route) => {
+    const url = new URL(route.request().url());
+    return url.origin === origin ? route.continue() : route.abort();
+  });
+  await page.context().routeWebSocket("**/*", (socket) => socket.close());
+}
+
 
 interface MockBackendState {
   recos: any[];
@@ -10,9 +24,11 @@ interface MockBackendState {
 
 async function setupMockSessionAndBackend(
   page: Page,
-  opts: { lang: "fr" | "ar"; role?: "ingenieur" | "admin" },
+  opts: { lang: "fr" | "ar"; role?: "ingenieur" | "admin" | "executant" },
 ): Promise<{ state: MockBackendState; pageErrors: string[] }> {
   const role = opts.role ?? "ingenieur";
+  await isolateNetwork(page);
+  await page.clock.setFixedTime(FIXED_NOW);
   const state: MockBackendState = {
     recos: [],
     moduleRecords: [],
@@ -30,7 +46,7 @@ async function setupMockSessionAndBackend(
 
   // Inject authenticated Supabase session + language + role before app boots
   await page.addInitScript(
-    ({ authKey, userId, activeRole, lang }) => {
+    ({ authKey, userId, activeRole, lang, mockEmail }) => {
       const expiresAt = Math.floor(Date.now() / 1000) + 3600 * 24;
       const fakeSession = {
         access_token: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIwMDAwMDAwMC0wMDAwLTAwMDAtMDAwMC0wMDAwMDAwMDAwOTkiLCJleHAiOjQxMDI0NDQ4MDB9.mock",
@@ -42,13 +58,16 @@ async function setupMockSessionAndBackend(
           id: userId,
           aud: "authenticated",
           role: "authenticated",
-          email: "ingenieur@doula-agro.dz",
+          email: mockEmail,
           user_metadata: {},
           app_metadata: { provider: "email" },
           created_at: "2026-01-01T00:00:00.000Z",
         },
       };
+      // Only seed a fresh profile; real reloads must preserve the user setting.
+      if (localStorage.getItem(authKey)) return;
       localStorage.setItem(authKey, JSON.stringify(fakeSession));
+      localStorage.setItem("doula-last-uid", userId);
       localStorage.setItem("doula-active-role", activeRole);
       localStorage.setItem(`doula-role:${userId}`, activeRole);
       localStorage.setItem(
@@ -57,11 +76,11 @@ async function setupMockSessionAndBackend(
       );
       sessionStorage.setItem("doula-session-active", "1");
     },
-    { authKey: SUPABASE_AUTH_KEY, userId: MOCK_USER_ID, activeRole: role, lang: opts.lang },
+    { authKey: SUPABASE_AUTH_KEY, userId: MOCK_USER_ID, activeRole: role, lang: opts.lang, mockEmail: MOCK_ROLE_EMAIL[role] },
   );
 
   // Intercept Supabase REST & Auth calls hermetically in memory
-  await page.route("**/*supabase.co/**", async (route) => {
+  await page.route(MOCK_SUPABASE_ORIGIN + "/**", async (route) => {
     const req = route.request();
     const url = new URL(req.url());
     const method = req.method();
@@ -75,7 +94,7 @@ async function setupMockSessionAndBackend(
           id: MOCK_USER_ID,
           aud: "authenticated",
           role: "authenticated",
-          email: "ingenieur@doula-agro.dz",
+          email: MOCK_ROLE_EMAIL[role],
           user_metadata: {},
         }),
       });
@@ -90,7 +109,7 @@ async function setupMockSessionAndBackend(
           token_type: "bearer",
           expires_in: 86400,
           refresh_token: "mock-refresh",
-          user: { id: MOCK_USER_ID, email: "ingenieur@doula-agro.dz" },
+          user: { id: MOCK_USER_ID, email: MOCK_ROLE_EMAIL[role] },
         }),
       });
     }
@@ -103,7 +122,7 @@ async function setupMockSessionAndBackend(
           { user_id: MOCK_USER_ID, role },
           { user_id: "00000000-0000-0000-0000-000000000101", role: "ingenieur" },
           { user_id: "00000000-0000-0000-0000-000000000102", role: "admin" },
-        ]),
+        ].filter(row => !url.searchParams.has("user_id") || url.searchParams.get("user_id") === "eq." + row.user_id)) ,
       });
     }
 
@@ -112,16 +131,17 @@ async function setupMockSessionAndBackend(
         status: 200,
         contentType: "application/json",
         body: JSON.stringify([
+          { id: MOCK_USER_ID, full_name: "QA Session", phone: MOCK_ROLE_EMAIL[role], created_at: "2026-01-01T00:00:00.000Z" },
           {
             id: "00000000-0000-0000-0000-000000000101",
-            full_name: "Zeinab Shawaly",
-            phone: "u_zeinab_9f83c7a21b4e5d60a1b2c3d4@doulaagro.local|+213555123456",
+            full_name: "QA Ingénieur",
+            phone: "qa_ingenieur_9f83c7a21b4e5d60a1b2c3d4@example.invalid",
             created_at: "2026-01-01T00:00:00.000Z",
           },
           {
             id: "00000000-0000-0000-0000-000000000102",
-            full_name: "Abderrahmane",
-            phone: "fermemalek@gmail.com|+213661000000",
+            full_name: "QA Administrateur",
+            phone: "qa_admin@example.invalid",
             created_at: "2026-01-01T00:00:00.000Z",
           },
         ]),
@@ -140,7 +160,10 @@ async function setupMockSessionAndBackend(
         const body = req.postDataJSON();
         const rows = Array.isArray(body) ? body : [body];
         for (const r of rows) {
-          state.recos.unshift(r);
+          const existing = state.recos.findIndex(old => old.id === r.id);
+          if (existing >= 0 && url.searchParams.has("on_conflict")) state.recos[existing] = { ...state.recos[existing], ...r };
+          else if (existing >= 0) return route.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify({ code: "23505", message: "duplicate id in mock" }) });
+          else state.recos.unshift(r);
         }
         return route.fulfill({
           status: 201,
@@ -184,6 +207,11 @@ async function setupMockSessionAndBackend(
         const idEq = url.searchParams.get("id")?.replace(/^eq\./, "");
         if (idEq) {
           state.moduleRecords = state.moduleRecords.filter((m) => m.id !== idEq);
+        }
+        const inExpr = url.searchParams.get("id")?.match(/^in\.\((.*)\)$/);
+        if (inExpr) {
+          const ids = inExpr[1].split(",").map(x => x.replace(/^"|"$/g, ""));
+          state.moduleRecords = state.moduleRecords.filter(m => !ids.includes(m.id));
         }
         return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify([]) });
       }
@@ -252,107 +280,121 @@ async function assertDialogCenteredInViewport(page: Page, contextLabel: string) 
   }
 }
 
+// This smoke also runs on the default (no VITE credentials) production build in CI.
+test("Démarrage hors réseau (aucun crash de configuration)", async ({ page }) => {
+  await isolateNetwork(page);
+  const errors: string[] = [];
+  page.on("pageerror", e => errors.push(e.message));
+  await page.goto("/#/login");
+  await expect(page.locator('input[type="password"]').first()).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+async function gotoMain(page: Page, path: string) {
+  await page.goto("/#/" + path);
+  await expect(page.locator("main")).toBeVisible();
+  await expect(page).toHaveURL(new RegExp("#/" + path.replace(/[.*+?^$\{\}()|[\]\\]/g, "\\$&") + "$"));
+}
+
 test.describe("1. Audit Mobile (360×800) & FR LTR / AR RTL — Zéro débordement & Zéro erreur JS", () => {
   for (const lang of ["fr", "ar"] as const) {
     const expectedDir = lang === "ar" ? "rtl" : "ltr";
 
-    test(`Audit complet des écrans & modales en ${lang.toUpperCase()} (${expectedDir})`, async ({ page }) => {
+    test(`Audit Ingénieur en ${lang.toUpperCase()} (${expectedDir})`, async ({ page }) => {
       const { pageErrors } = await setupMockSessionAndBackend(page, { lang, role: "ingenieur" });
-
-      // 1. Accueil Ingénieur
-      await page.goto("/#/");
-      await expect(page.locator("main")).toBeVisible();
-      const langToggle = page.getByRole("button", { name: lang === "ar" ? /^AR$/ : /^FR$/ }).first();
-      await expect(langToggle).toBeVisible();
-      await langToggle.click();
+      await gotoMain(page, "");
+      // Exercise both toggles and verify persistence; return to the audited language.
+      const other = lang === "fr" ? "AR" : "FR";
+      await page.getByRole("button", { name: other, exact: true }).click();
+      await expect(page.locator("html")).toHaveAttribute("dir", lang === "fr" ? "rtl" : "ltr");
+      await page.getByRole("button", { name: lang.toUpperCase(), exact: true }).click();
       await expect(page.locator("html")).toHaveAttribute("dir", expectedDir);
-      await assertNoHorizontalOverflow(page, `${lang}:Accueil`);
-
-      // 2. Recommandations + Modale RecommendationForm + PhytoAdvisorModal
-      await page.goto("/#/recommandations");
-      await assertNoHorizontalOverflow(page, `${lang}:Recommandations`);
-
-      // Ouvrir RecommendationForm
-      const newRecoBtn = page.getByRole("button", { name: lang === "ar" ? /توصية جديدة|جديد/i : /Nouvelle|Ajouter|\+/i }).first();
-      if (await newRecoBtn.isVisible()) {
-        await newRecoBtn.click();
-        await assertDialogCenteredInViewport(page, `${lang}:RecommendationForm`);
-        await assertNoHorizontalOverflow(page, `${lang}:RecommendationForm`);
-
-        // Passer sur Phytosanitaire et ouvrir PhytoAdvisorModal si le bouton est visible
-        const phytoTabBtn = page.getByRole("button", { name: lang === "ar" ? /صحة نباتية|وقائي/i : /Phyto/i }).first();
-        if (await phytoTabBtn.isVisible()) {
-          await phytoTabBtn.click();
-          const advisorBtn = page.getByRole("button", { name: lang === "ar" ? /دليل المقاومة|مساعد/i : /Assistant Phyto|Guide/i }).first();
-          if (await advisorBtn.isVisible()) {
-            await advisorBtn.click();
-            await assertNoHorizontalOverflow(page, `${lang}:PhytoAdvisorModal`);
-            await page.keyboard.press("Escape");
-          }
-        }
-        // Fermer proprement RecommendationForm (onEscapeKeyDown est volontairement bloqué sur cette modale)
-        const closeFormBtn = page.getByRole("button", { name: lang === "ar" ? /إلغاء وإغلاق/i : /Annuler et fermer/i }).first();
-        if (await closeFormBtn.isVisible().catch(() => false)) {
-          await closeFormBtn.click();
-        }
-      }
-
-      // 3. Météo / Heures de froid
-      await page.goto("/#/meteo");
-      await assertNoHorizontalOverflow(page, `${lang}:Meteo`);
-
-      // 4. Parcelle Pommier 1 (Pulvérisation, Phytosanitaire, Récolte)
-      await page.goto("/#/parcelle/pommier1");
-      await assertNoHorizontalOverflow(page, `${lang}:Parcelle:Infos`);
-
-      for (const tabRegex of [
-        lang === "ar" ? /الرش الورقي|Pulvérisation/i : /Pulvérisation/i,
-        lang === "ar" ? /المبيدات|Phytosanitaire/i : /Phytosanitaire/i,
-        lang === "ar" ? /الجني|Récolte/i : /Récolte/i,
-      ]) {
-        const tabBtn = page.getByRole("button", { name: tabRegex }).first();
-        if (await tabBtn.isVisible()) {
-          await tabBtn.click();
-          await assertNoHorizontalOverflow(page, `${lang}:Parcelle:${tabRegex}`);
-        }
-      }
-
-      // 5. Rendement Ferme + Chambre Froide & Négoce
-      await page.goto("/#/rendement");
-      await assertNoHorizontalOverflow(page, `${lang}:Rendement`);
-
-      const frigoTab = page.getByRole("button", {
-        name: lang === "ar" ? /غرف التبريد/i : /Chambre Froide/i,
-      });
-      await frigoTab.click();
-      await assertNoHorizontalOverflow(page, `${lang}:Rendement:ChambreFroide`);
-
-      // 6. Gestion des utilisateurs (/utilisateurs) — vérification mobile 360px & longs usernames + onglet المردودية en AR
-      await page.goto("/#/utilisateurs");
+      await page.reload();
       await expect(page.locator("main")).toBeVisible();
-      await expect(page.getByText("Zeinab Shawaly")).toBeVisible();
-      if (lang === "ar") {
-        await expect(page.getByRole("link", { name: /المردودية/i })).toBeVisible();
-      }
-      await assertNoHorizontalOverflow(page, `${lang}:ManageUsers`);
+      await expect(page.locator("html")).toHaveAttribute("dir", expectedDir);
+      await assertNoHorizontalOverflow(page, `${lang}:Accueil Ingénieur`);
 
-      expect(pageErrors, `Erreurs JS détectées en ${lang}: ${pageErrors.join(" | ")}`).toEqual([]);
+      await gotoMain(page, "recommandations");
+      await assertNoHorizontalOverflow(page, `${lang}:Recommandations`);
+      await page.getByRole("button", { name: lang === "ar" ? "جديدة" : "Nouvelle", exact: true }).click();
+      const form = page.getByRole("dialog").first();
+      await expect(form).toBeVisible();
+      await assertDialogCenteredInViewport(page, `${lang}:RecommendationForm`);
+      await assertNoHorizontalOverflow(page, `${lang}:RecommendationForm`);
+      await form.getByRole("button", { name: lang === "ar" ? /التفاح/i : /POMMIERS/i }).click();
+      await form.getByRole("button", { name: lang === "ar" ? /صحة نباتية|وقائي/i : /Phyto/i }).first().click();
+      await form.getByRole("button", { name: lang === "ar" ? /دليل المقاومة/i : /Guide Anti-Résistance/i }).click();
+      const advisor = page.locator('[role="dialog"]').last();
+      await expect(advisor.getByText(lang === "ar" ? /دليل الحماية النباتية وإدارة المقاومة/ : /Moteur Phytosanitaire & Gestion de la Résistance/)).toBeVisible();
+      await assertNoHorizontalOverflow(page, `${lang}:PhytoAdvisorModal ouvert`);
+      await advisor.getByRole("button", { name: lang === "ar" ? "إغلاق" : "Fermer", exact: true }).click();
+      await form.getByRole("button", { name: lang === "ar" ? /إلغاء وإغلاق/i : /Annuler et fermer/i }).click();
+      await expect(form).toBeHidden();
+
+      await gotoMain(page, "meteo");
+      await assertNoHorizontalOverflow(page, `${lang}:Meteo`);
+      await gotoMain(page, "parcelle/pommier1");
+      await expect(page.getByRole("heading", { name: /Parcelle :/ })).toBeVisible();
+      await assertNoHorizontalOverflow(page, `${lang}:Parcelle:Infos`);
+      for (const name of ["Pulvérisation", "Phytosanitaire", "Récolte"]) {
+        await page.getByRole("button", { name, exact: true }).first().click();
+        await assertNoHorizontalOverflow(page, `${lang}:Parcelle:${name}`);
+      }
+      // Administrative routes must reject the engineer instead of silently auditing home.
+      for (const path of ["utilisateurs", "rendement"]) {
+        await page.goto("/#/" + path);
+        await expect(page).toHaveURL(/#\/$/);
+      }
+      expect(pageErrors, `Erreurs JS Ingénieur ${lang}`).toEqual([]);
+    });
+
+    test(`Audit Administrateur en ${lang.toUpperCase()} (${expectedDir})`, async ({ page }) => {
+      const { pageErrors } = await setupMockSessionAndBackend(page, { lang, role: "admin" });
+      await gotoMain(page, "");
+      await expect(page.locator("html")).toHaveAttribute("dir", expectedDir);
+      await assertNoHorizontalOverflow(page, `${lang}:Accueil Admin`);
+      await gotoMain(page, "rendement");
+      await expect(page.getByRole("heading", { name: lang === "ar" ? /مردودية وربحية/ : /Rendement Ferme/ })).toBeVisible();
+      await assertNoHorizontalOverflow(page, `${lang}:Rendement`);
+      await page.getByRole("button", { name: lang === "ar" ? /غرف التبريد/i : /Chambre Froide/i }).click();
+      await assertNoHorizontalOverflow(page, `${lang}:Rendement:ChambreFroide`);
+      await gotoMain(page, "utilisateurs");
+      await expect(page.getByText("QA Ingénieur", { exact: true })).toBeVisible();
+      await expect(page.getByText("qa_ingenieur_9f83c7a21b4e5d60a1b2c3d4@example.invalid", { exact: true })).toBeVisible();
+      if (lang === "ar") await expect(page.getByRole("link", { name: /المردودية/i })).toBeVisible();
+      await assertNoHorizontalOverflow(page, `${lang}:ManageUsers`);
+      expect(pageErrors, `Erreurs JS Admin ${lang}`).toEqual([]);
+    });
+
+    test(`Audit Exécutant en ${lang.toUpperCase()} (${expectedDir})`, async ({ page }) => {
+      const { pageErrors } = await setupMockSessionAndBackend(page, { lang, role: "executant" });
+      await gotoMain(page, "");
+      await expect(page.locator("html")).toHaveAttribute("dir", expectedDir);
+      await assertNoHorizontalOverflow(page, `${lang}:Accueil Exécutant`);
+      await gotoMain(page, "parcelle/pommier1");
+      await assertNoHorizontalOverflow(page, `${lang}:Parcelle Exécutant`);
+      await page.goto("/#/utilisateurs");
+      await expect(page).toHaveURL(/#\/$/);
+      await gotoMain(page, "recommandations");
+      await expect(page.getByRole("button", {name: lang === "ar" ? "جديدة" : "Nouvelle", exact: true})).toHaveCount(0);
+      await assertNoHorizontalOverflow(page, `${lang}:Recommandations Exécutant`);
+      expect(pageErrors, `Erreurs JS Exécutant ${lang}`).toEqual([]);
     });
   }
 });
 
 test.describe("2. Parcours E2E complets (vrais clics utilisateur dans Chromium)", () => {
   test("Parcours A — Blocages Phyto réels (Luna + Bellis FRAC 7, puis Sivento + Sivento Double Emploi)", async ({ page }) => {
-    const { pageErrors } = await setupMockSessionAndBackend(page, { lang: "fr", role: "ingenieur" });
+    const { state, pageErrors } = await setupMockSessionAndBackend(page, { lang: "fr", role: "ingenieur" });
 
     await page.goto("/#/recommandations");
     await page.getByRole("button", { name: /Nouvelle/i }).first().click();
     await expect(page.locator('[role="dialog"]')).toBeVisible();
 
     // Sélectionner POMMIERS + Phytosanitaire (désélectionner Irrigation)
-    await page.getByRole("button", { name: /POMMIERS/i }).click();
-    await page.getByRole("button", { name: /Fert\. Irrigation|Irrigation/i }).first().click();
-    await page.getByRole("button", { name: /Phytosanitaire|Phyto/i }).first().click();
+    await page.getByRole("dialog").first().getByRole("button", { name: /POMMIERS/i }).click();
+    await page.getByRole("dialog").first().getByRole("button", { name: "Fert. Irrigation", exact: true }).click();
+    await page.getByRole("dialog").first().getByRole("button", { name: "Phytosanitaire", exact: true }).click();
 
     // Remplir date
     const dateInputs = page.locator('input[type="date"]');
@@ -382,6 +424,7 @@ test.describe("2. Parcours E2E complets (vrais clics utilisateur dans Chromium)"
     await expect(page.getByText(/Double emploi de la même matière active/i)).toBeVisible();
     const blockedDupBtn = page.getByRole("button", { name: /Bloqué : Double emploi de matière active/i }).first();
     await expect(blockedDupBtn).toBeDisabled();
+    expect(state.recos.filter(r => r.kind === "phytosanitaire")).toHaveLength(0);
 
     expect(pageErrors).toEqual([]);
   });
@@ -393,9 +436,9 @@ test.describe("2. Parcours E2E complets (vrais clics utilisateur dans Chromium)"
     await page.getByRole("button", { name: /Nouvelle/i }).first().click();
     await expect(page.locator('[role="dialog"]')).toBeVisible();
 
-    await page.getByRole("button", { name: /POMMIERS/i }).click();
-    await page.getByRole("button", { name: /Fert\. Irrigation|Irrigation/i }).first().click();
-    await page.getByRole("button", { name: /Phytosanitaire|Phyto/i }).first().click();
+    await page.getByRole("dialog").first().getByRole("button", { name: /POMMIERS/i }).click();
+    await page.getByRole("dialog").first().getByRole("button", { name: "Fert. Irrigation", exact: true }).click();
+    await page.getByRole("dialog").first().getByRole("button", { name: "Phytosanitaire", exact: true }).click();
 
     const dateInputs = page.locator('input[type="date"]');
     const count = await dateInputs.count();
@@ -416,7 +459,16 @@ test.describe("2. Parcours E2E complets (vrais clics utilisateur dans Chromium)"
 
     // Vérifier l'apparition dans Recommandations (mise à jour optimiste + synchro mock)
     await expect(page.getByText(/SCORE \+ Calypso/i).first()).toBeVisible();
-    await expect.poll(() => state.recos.length, { timeout: 5000 }).toBeGreaterThanOrEqual(1);
+    await expect.poll(() => state.recos.filter(r => r.title?.includes("SCORE + Calypso")).length, { timeout: 5000 }).toBe(1);
+    const created = state.recos.find(r => r.title?.includes("SCORE + Calypso"))!;
+    expect(created.status).toBe("envoyee");
+    expect(created.payload.program.products.map((p: { product: string }) => p.product)).toEqual(["SCORE", "Calypso"]);
+    // Fictitious backend rows linked/unlinked to verify the cascade, not only optimistic UI.
+    state.moduleRecords.push(
+      { id: "qa-linked-module", kind: "phytosanitaire", payload: { reco_id: created.id } },
+      { id: "qa-unrelated-module", kind: "phytosanitaire", payload: { reco_id: "qa-unrelated-reco" } },
+    );
+    const unrelatedRecoIds = state.recos.filter(r => r.id !== created.id).map(r => r.id);
 
     // Supprimer via la poubelle sur la carte
     const deleteBtn = page.locator('button[title*="Supprimer"], button[title*="حذف"]').first();
@@ -427,13 +479,19 @@ test.describe("2. Parcours E2E complets (vrais clics utilisateur dans Chromium)"
 
     // Vérifier aussi que PhytoHistoryModal est en lecture seule (aucune poubelle) et ne contient pas la reco supprimée
     await page.getByRole("button", { name: /Nouvelle/i }).first().click();
-    await page.getByRole("button", { name: /Phytosanitaire|Phyto/i }).first().click();
-    const histBtn = page.getByRole("button", { name: /Historique/i }).first();
-    if (await histBtn.isVisible()) {
-      await histBtn.click();
-      await expect(page.getByText(/Historique en lecture seule/i)).toBeVisible();
-      await expect(page.getByText(/SCORE \+ Calypso/i)).toHaveCount(0);
-    }
+    await page.getByRole("dialog").first().getByRole("button", { name: /POMMIERS/i }).click();
+    await page.getByRole("dialog").first().getByRole("button", { name: "Phytosanitaire", exact: true }).click();
+    const histBtn = page.getByRole("dialog").first().getByRole("button", { name: /Historique des traitements/i });
+    await histBtn.click();
+    const history = page.getByRole("dialog").last();
+    await expect(history.getByText(/Historique en lecture seule/i)).toBeVisible();
+    await expect(history.getByText(/SCORE \+ Calypso/i)).toHaveCount(0);
+    await expect(history.getByRole("button", { name: /Supprimer/i })).toHaveCount(0);
+
+    await expect.poll(() => state.recos.some(r => r.id === created.id)).toBe(false);
+    await expect.poll(() => state.moduleRecords.some(r => r.id === "qa-linked-module")).toBe(false);
+    expect(state.moduleRecords.some(r => r.id === "qa-unrelated-module")).toBe(true);
+    expect(unrelatedRecoIds.every(id => state.recos.some(r => r.id === id))).toBe(true);
 
     expect(pageErrors).toEqual([]);
   });

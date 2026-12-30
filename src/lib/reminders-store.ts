@@ -55,7 +55,7 @@ function saveLocalAndNotify(next: Reminder[], syncNative = true) {
   }
 }
 
-async function pushRemindersToCloud(list: Reminder[]) {
+async function pushRemindersToCloud(list: Reminder[], initializeOnly = false) {
   if (import.meta.env.MODE === "test") return;
   try {
     const { data: sess } = await supabase.auth.getSession();
@@ -74,7 +74,7 @@ async function pushRemindersToCloud(list: Reminder[]) {
         paid_amount: 0,
         consumed: 0,
       },
-      { onConflict: "id" },
+      { onConflict: "id", ignoreDuplicates: initializeOnly },
     );
   } catch (err) {
     console.warn("[reminders-store] pushRemindersToCloud:", err);
@@ -115,7 +115,7 @@ export async function syncRemindersFromCloud(): Promise<void> {
       }
     } else if (!error && !row && data.length > 0) {
       // Premier appareil ayant déjà des rappels locaux → pousse vers le cloud
-      void pushRemindersToCloud(data);
+      void pushRemindersToCloud(data, true);
     }
   } catch (err) {
     console.warn("[reminders-store] syncRemindersFromCloud:", err);

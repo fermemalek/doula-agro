@@ -1,5 +1,7 @@
 import { defineConfig, devices } from "@playwright/test";
 
+const port = Number(process.env.PLAYWRIGHT_E2E_PORT || "4173");
+
 export default defineConfig({
   testDir: "./tests/e2e",
   timeout: 60_000,
@@ -12,7 +14,8 @@ export default defineConfig({
   retries: process.env.CI ? 1 : 0,
   reporter: "list",
   use: {
-    baseURL: "http://127.0.0.1:4173",
+    baseURL: `http://127.0.0.1:${port}`,
+    ...(process.env.PLAYWRIGHT_CHROMIUM_PATH ? { launchOptions: { executablePath: process.env.PLAYWRIGHT_CHROMIUM_PATH } } : {}),
     locale: "fr-FR",
     timezoneId: "Africa/Algiers",
     serviceWorkers: "block",
@@ -29,8 +32,8 @@ export default defineConfig({
     },
   ],
   webServer: {
-    command: "npx vite preview --port 4173 --host 127.0.0.1 --strictPort",
-    url: "http://127.0.0.1:4173",
+    command: `npx vite preview --port ${port} --host 127.0.0.1 --strictPort`,
+    url: `http://127.0.0.1:${port}`,
     reuseExistingServer: false,
     timeout: 60_000,
   },
