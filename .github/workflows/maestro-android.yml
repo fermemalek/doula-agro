@@ -1,101 +1,169 @@
-name: Maestro E2E — Test Automatique APK Android
+name: Maestro E2E — Android isolé (aucune production)
 
 on:
-  workflow_dispatch:
   push:
     branches:
-      - main
+      - test/maestro-android-isolated-20261230
+
+permissions:
+  contents: read
 
 jobs:
   maestro-android-e2e:
-    name: Test APK réel sur émulateur Android (Maestro)
+    if: github.ref == 'refs/heads/test/maestro-android-isolated-20261230'
+    name: Android 14 — installation, recette hors ligne et brouillon fictif
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 35
+    env:
+      VITE_ISOLATED_TEST_MODE: "true"
+      VITE_SUPABASE_URL: "https://ag-android-recipe.invalid"
+      VITE_SUPABASE_PUBLISHABLE_KEY: "sb_publishable_fictitious"
+      MAESTRO_CLI_NO_ANALYTICS: "true"
+      MAESTRO_DISABLE_UPDATE_CHECK: "true"
+      MAESTRO_CLI_ANALYSIS_NOTIFICATION_DISABLED: "true"
+      MAESTRO_DRIVER_STARTUP_TIMEOUT: "45000"
+      MAESTRO_VERSION: "2.14.0"
+      MAESTRO_ZIP_SHA256: "8ec4d45b57d8fe1cabac5063fba93fe8badd1b0768a01918be2c192b28b96500"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js 22
         uses: actions/setup-node@v4
         with:
           node-version: "22"
-          cache: npm
 
-      - name: Setup Java 21 (Temurin)
+      - name: Setup Java 21
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "21"
 
-      - name: Setup Gradle cache
+      - name: Setup Gradle (aucune nouvelle cache)
         uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-disabled: true
 
-      - name: Install dependencies
+      - name: Installer Maestro AVANT de démarrer l'émulateur
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p maestro-artifacts
+          dir="${RUNNER_TEMP}/maestro-${MAESTRO_VERSION}"
+          mkdir -p "$dir"
+          archive="$dir/maestro.zip"
+          curl --fail --show-error --silent --location --retry 3 --retry-all-errors --connect-timeout 20 --max-time 600 \
+            "https://github.com/mobile-dev-inc/maestro/releases/download/cli-${MAESTRO_VERSION}/maestro.zip" -o "$archive"
+          echo "${MAESTRO_ZIP_SHA256}  $archive" | sha256sum -c
+          unzip -tq "$archive"
+          unzip -q "$archive" -d "$dir"
+          test -x "$dir/maestro/bin/maestro"
+          echo "$dir/maestro/bin" >> "$GITHUB_PATH"
+          "$dir/maestro/bin/maestro" --version | tee maestro-artifacts/maestro-version.txt
+          grep -F "$MAESTRO_VERSION" maestro-artifacts/maestro-version.txt
+
+      - name: Installer les dépendances de l'application
         run: npm ci
 
-      - name: Build web assets for Android APK
-        env:
-          VITE_SUPABASE_URL: "https://krmvdahejfczrziobesi.supabase.co"
-          VITE_SUPABASE_PUBLISHABLE_KEY: "sb_publishable_9GTs8V5G33NYHqEQUPoHzA_Nd4xHgRq"
-        run: npm run build:mobile
-
-      - name: Sync Capacitor Android project
-        run: npx cap sync android
-
-      - name: Build Android Debug APK
-        working-directory: android
+      - name: Compiler l'application fictive seulement
+        shell: bash
         run: |
+          set -euo pipefail
+          test "$VITE_ISOLATED_TEST_MODE" = "true"
+          test "$VITE_SUPABASE_URL" = "https://ag-android-recipe.invalid"
+          test "$VITE_SUPABASE_PUBLISHABLE_KEY" = "sb_publishable_fictitious"
+          npm run build:mobile
+          python scripts/check-android-isolation.py dist
+
+      - name: Synchroniser Capacitor et isoler les ressources natives
+        shell: bash
+        run: |
+          set -euo pipefail
+          npx cap sync android
+          # Copies de CI uniquement. Ne jamais charger le projet Firebase de la ferme.
+          rm -f android/app/google-services.json
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          p=Path("android/app/src/main/assets/capacitor.config.json")
+          c=json.loads(p.read_text()); c.setdefault("android", {})["webContentsDebuggingEnabled"]=True
+          p.write_text(json.dumps(c))
+          p=Path("android/app/src/main/res/values/strings.xml")
+          s=p.read_text().replace(">Doula Agro<", ">Doula Agro TEST Android<").replace(">com.fermemalek.doulaagro<", ">com.fermemalek.doulaagro.test<")
+          p.write_text(s)
+          PY
+
+      - name: Construire l'APK distinct et signé
+        working-directory: android
+        shell: bash
+        run: |
+          set -euo pipefail
           sed -i 's/\r$//' gradlew
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          ./gradlew assembleDebug -PisolatedTestBuild --no-daemon --stacktrace
 
-      - name: Enable KVM for fast Android Emulator
+      - name: Préflight signature / package / assets avant tout test
+        shell: bash
         run: |
+          set -euo pipefail
+          mkdir -p maestro-artifacts
+          apk=android/app/build/outputs/apk/debug/doula-agro-debug.apk
+          test -s "$apk"
+          tools_dir=$(find "${ANDROID_HOME}/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)
+          test -x "$tools_dir/apksigner"
+          test -x "$tools_dir/aapt2"
+          "$tools_dir/apksigner" verify --verbose --print-certs "$apk" | tee maestro-artifacts/apk-signature.txt
+          "$tools_dir/aapt2" dump badging "$apk" > maestro-artifacts/apk-badging.txt
+          grep "^package: name='com.fermemalek.doulaagro.test'" maestro-artifacts/apk-badging.txt
+          python scripts/check-android-isolation.py "$apk"
+          cp "$apk" maestro-artifacts/doula-agro-android-isolated-test.apk
+          sha256sum maestro-artifacts/doula-agro-android-isolated-test.apk | tee maestro-artifacts/SHA256SUMS.txt
+          echo "${GITHUB_SHA}" > maestro-artifacts/COMMIT.txt
+
+      - name: Conserver l'APK isolé même si le test émulateur échoue
+        uses: actions/upload-artifact@v4
+        with:
+          name: doula-agro-android-isolated-test-apk
+          path: |
+            maestro-artifacts/doula-agro-android-isolated-test.apk
+            maestro-artifacts/apk-signature.txt
+            maestro-artifacts/apk-badging.txt
+            maestro-artifacts/SHA256SUMS.txt
+            maestro-artifacts/COMMIT.txt
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Activer KVM
+        shell: bash
+        run: |
+          set -euo pipefail
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
+          test -r /dev/kvm && test -w /dev/kvm
 
-      - name: Run Maestro E2E on Android Emulator (API 34)
+      - name: Recette réelle Android 14 sur un émulateur neuf
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 34
+          target: google_apis
           arch: x86_64
           profile: pixel_6
-          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+          emulator-boot-timeout: 900
+          emulator-options: -no-snapshot -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
           disable-animations: true
-          script: |
-            set -e
-            curl -Ls "https://get.maestro.mobile.dev" | bash
-            export PATH="$PATH:$HOME/.maestro/bin"
-            maestro --version
+          disable-spellchecker: true
+          script: bash scripts/run-android-isolated-recipe.sh
 
-            adb install -r android/app/build/outputs/apk/debug/doula-agro-debug.apk
-            mkdir -p maestro-artifacts
-
-            # 1. Test démarrage + Login + Avatars (toujours exécuté)
-            maestro test .maestro/01-launch-and-login-ui.yaml --debug-output maestro-artifacts
-
-            # 2. Test complet authentifié (si secrets MAESTRO_TEST_EMAIL & MAESTRO_TEST_PASSWORD renseignés)
-            if [ -n "$MAESTRO_TEST_EMAIL" ] && [ -n "$MAESTRO_TEST_PASSWORD" ]; then
-              maestro test \
-                -e EMAIL="$MAESTRO_TEST_EMAIL" \
-                -e PASSWORD="$MAESTRO_TEST_PASSWORD" \
-                .maestro/02-authenticated-smoke.yaml \
-                --debug-output maestro-artifacts
-            else
-              echo "Info: MAESTRO_TEST_EMAIL/MAESTRO_TEST_PASSWORD non définis — flux 02 ignoré."
-            fi
-        env:
-          MAESTRO_TEST_EMAIL: ${{ secrets.MAESTRO_TEST_EMAIL }}
-          MAESTRO_TEST_PASSWORD: ${{ secrets.MAESTRO_TEST_PASSWORD }}
-
-      - name: Upload Maestro screenshots & logs
+      - name: Upload preuves Android, même en échec
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: maestro-android-report
           path: |
-            maestro-artifacts
-            *.png
-          if-no-files-found: ignore
-          retention-days: 14
+            maestro-artifacts/
+            !maestro-artifacts/*.apk
+          if-no-files-found: error
+          retention-days: 1
