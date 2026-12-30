@@ -1,27 +1,20 @@
 import { computeFourBooksBalance, type Interval } from "./va-strategy-engine";
 import type { DraftBookBContribution } from "./needs-draft-store";
+import { canonicalPhaseCodes } from "./needs-view";
+import { phaseProvenanceValid, zeroProvenanceValid, type PhaseObservation, type ProofScope, type PhaseNeedProvenance, type ZeroPhaseJustification, qualificationKey, validScope, observationScopeKey } from "./va-phase-evidence";
+export type { PhaseNeedProvenance, ZeroPhaseJustification } from "./va-phase-evidence";
 
 /**
  * Agrégation stricte par phase et annuelle du Livre B (AG-BESOINS-003).
  * - Valide TOUTES les entrées Book B (y compris sur phase à besoin 0) avant tout calcul :
  *   négatif, NaN, unité non canonique, gross < high, preuve/lot manquants, ou !qualified bloquent.
- * - Réconcilie l'ensemble attendu du calendrier (expectedPhaseCodes).
+ * - Calendrier canonique par culture et sources minimales obligatoires, jamais réductibles par appelant.
+ * - Les preuves de contexte et d’exécution s’appliquent à toute contribution, y compris zéro.
  * - Distingue strictement :
  *   - BILAN_QUALIFIE : uniquement si annualNeedReferenceId est renseigné ET chaque phase positive
  *     possède une provenance explicite (sourceRef, referenceId identique, observedStageValidated=true).
  *   - SIMULATION_MANUELLE : saisie manuelle sans provenance/stade observé qualifié (jamais BILAN_QUALIFIE, sans décision).
  */
-
-export type ZeroPhaseJustification = {
-  justification: string;
-  sourceRef: string;
-};
-
-export type PhaseNeedProvenance = {
-  sourceRef: string;
-  referenceId: string;
-  observedStageValidated: boolean;
-};
 
 export type LedgerStatus =
   | "BILAN_QUALIFIE"
@@ -59,9 +52,10 @@ export function isCanonicalElementUnit(unit: string | undefined | null): boolean
 
 export function validateBookBEntry(entry: DraftBookBContribution): { valid: boolean; reason: string | null } {
   const phase = (entry.phaseCode ?? "").trim();
-  if (!phase || phase.toUpperCase() === "ALL") {
+  if (!phase || phase.toUpperCase() === "ALL" || phase !== entry.phaseCode) {
     return { valid: false, reason: "PHASE_EXPLICITE_REQUISE_PAS_ALL" };
   }
+  if (!["eau","sol","fertilisant","organique"].includes(entry.sourceType)) return {valid:false,reason:"TYPE_SOURCE_INCONNU"};
   if (!entry.proofRef?.trim() || !entry.dateOrLot?.trim()) {
     return { valid: false, reason: "PREUVE_ET_DATE_LOT_OBLIGATOIRES" };
   }
@@ -80,11 +74,33 @@ export function validateBookBEntry(entry: DraftBookBContribution): { valid: bool
   return { valid: true, reason: null };
 }
 
+const MIN_SOURCES=["eau","sol","fertilisant","organique"] as const;
+const GENERIC_SOURCES=["eau","sol","fertilisant"] as const;
+/** Toute ligne, y compris quantité assimilable nulle, doit avoir la même
+ * portée et identité physique, et une preuve du bon TYPE de fait.
+ * Une absence attestée exige masse brute et assimilation toutes nulles.
+ * Une masse brute positive dont l'assimilabilité vaut zéro exige une
+ * exécution (engrais/amendement) ou une mesure (eau/sol) et une justification.
+ */
+function executionMatches(e:DraftBookBContribution):boolean {
+  if(e.grossValue===0 && e.low===0 && e.high===0) return e.executionStatus==="ABSENCE_ATTESTEE";
+  return e.sourceType==="fertilisant"||e.sourceType==="organique"
+    ?e.executionStatus==="EXECUTE_VERIFIE":e.executionStatus==="MESURE_VERIFIEE";
+}
+function entryEvidenceMatches(e:DraftBookBContribution,s:ProofScope|undefined):boolean {
+  return Boolean(s&&e.unitScopeKey===observationScopeKey(s)&&e.element===s.element&&
+    e.physicalFluxId?.trim()&&executionMatches(e)&&!e.isInternalRemobilization);
+}
+
 export function computePhaseAndAnnualBooks(params: {
   annualNeedKgPerHa: number | null;
   annualNeedReferenceId?: string | null;
   phaseNeeds: Record<string, number>;
   phaseNeedProvenance?: Record<string, PhaseNeedProvenance>;
+  proofScope?: ProofScope;
+  phaseObservations?: Record<string, PhaseObservation>;
+  foreignProofRefs?: readonly string[];
+  foreignFluxIds?: readonly string[];
   entries: readonly DraftBookBContribution[];
   blockedByConflict: boolean;
   expectedPhaseCodes?: readonly string[];
@@ -96,21 +112,38 @@ export function computePhaseAndAnnualBooks(params: {
     annualNeedReferenceId,
     phaseNeeds,
     phaseNeedProvenance = {},
+    proofScope,
+    phaseObservations = {},
+    foreignProofRefs = [],
+    foreignFluxIds = [],
     entries,
     blockedByConflict,
     expectedPhaseCodes,
     justifiedZeroPhaseNeeds = {},
-    requiredSources = ["eau", "sol", "fertilisant"],
+    requiredSources: callerRequiredSources,
   } = params;
 
   const rawNeedKeys = Object.keys(phaseNeeds);
-  const hasExpectedCalendar = Boolean(expectedPhaseCodes && expectedPhaseCodes.length > 0);
-  const expectedSet = new Set(hasExpectedCalendar ? expectedPhaseCodes! : rawNeedKeys);
-
-  let globalError: string | null = null;
+  const canonical = proofScope ? canonicalPhaseCodes(proofScope.cropType) : [];
+  const scopedCalendar=canonical.length>0;
+  const requestedCalendar=expectedPhaseCodes??[];
+  const hasExpectedCalendar=scopedCalendar||requestedCalendar.length>0;
+  const allTargetCodes=scopedCalendar?[...canonical]:requestedCalendar.length?[...requestedCalendar]:rawNeedKeys;
+  const expectedSet=new Set(allTargetCodes);
+  // A calling layer may require additional source categories but cannot waive
+  // one of the four minimum categories on a real crop campaign.
+  const requiredSources=[...new Set([...(scopedCalendar?MIN_SOURCES:GENERIC_SOURCES),...(callerRequiredSources??[])])];
+  let globalError:string|null=null;
+  if(scopedCalendar && expectedPhaseCodes!==undefined &&
+    (requestedCalendar.length!==canonical.length||requestedCalendar.some((code,i)=>code!==canonical[i]))) {
+    globalError="CALENDRIER_CANONIQUE_NON_RESPECTE";
+  } else if(expectedSet.size!==allTargetCodes.length){
+    globalError="CALENDRIER_PHASES_DUPLIQUEES";
+  }
 
   // 1. Vérifier toutes les clés et valeurs de phaseNeeds
   for (const key of rawNeedKeys) {
+    if(globalError)break;
     const val = phaseNeeds[key];
     if (!key.trim() || key.toUpperCase() === "ALL") {
       globalError = "PHASE_BESOIN_INVALIDE_OU_ALL";
@@ -128,6 +161,7 @@ export function computePhaseAndAnnualBooks(params: {
 
   // 2. Valider TOUTES les contributions AVANT tout traitement (y compris sur phase à besoin 0)
   const seenProofLot = new Set<string>();
+  const seenPhysicalFlux = new Set<string>();
   if (!globalError) {
     for (const e of entries) {
       const p = (e.phaseCode ?? "").trim();
@@ -154,14 +188,34 @@ export function computePhaseAndAnnualBooks(params: {
         break;
       }
       seenProofLot.add(sig);
+      const flux = (e.physicalFluxId || e.key || "").trim().toLowerCase();
+      if (!flux || seenPhysicalFlux.has(flux) || foreignFluxIds.some(id=>id.trim().toLowerCase()===flux)) {
+        globalError = "DOUBLON_CONTRIBUTION_PHYSIQUE";
+        break;
+      }
+      seenPhysicalFlux.add(flux);
+      if(e.executionStatus && !executionMatches(e)) {
+        globalError="SOURCE_NON_EXECUTEE_OU_NON_MESUREE";
+        break;
+      }
+      if(e.isInternalRemobilization) {
+        globalError="DOUBLE_DEDUCTION_REMOBILISATION_INTERDITE";
+        break;
+      }
+      // Scope explicitly foreign is a conflict, not a credit in a simulation.
+      // Legacy entries without scoped provenance remain readable as simulation.
+      if(proofScope && ((e.unitScopeKey!==undefined&&e.unitScopeKey!==observationScopeKey(proofScope))||
+        (e.element!==undefined&&e.element!==proofScope.element))) {
+        globalError="SOURCE_HORS_CONTEXTE_UNITE_ELEMENT";
+        break;
+      }
     }
   }
 
   // 3. Modèle annuel qualifié requis
   const missingAnnualModel = annualNeedKgPerHa === null || !Number.isFinite(annualNeedKgPerHa) || annualNeedKgPerHa <= 0;
   const hasAnnualRef = Boolean(annualNeedReferenceId?.trim());
-
-  const allTargetCodes = hasExpectedCalendar ? [...expectedPhaseCodes!] : rawNeedKeys;
+  const scopeOK=scopedCalendar&&validScope(proofScope)&&proofScope.annualRef===annualNeedReferenceId?.trim() && proofScope.annualNeed===annualNeedKgPerHa;
   const phaseResults: Record<string, PhaseLedgerResult> = {};
 
   for (const code of allTargetCodes) {
@@ -220,15 +274,16 @@ export function computePhaseAndAnnualBooks(params: {
           provenanceQualified: false,
         };
       } else {
+        const qualified=Boolean(scopeOK && zeroProvenanceValid(j,code,proofScope)&&phaseEntries.every(e=>entryEvidenceMatches(e,proofScope)));
         phaseResults[code] = {
           phaseCode: code,
           phaseNeedKgPerHa: 0,
-          status: "EQUILIBRE_CONDITIONNEL",
-          diagnostic: "BESOIN_PHASE_ZERO_JUSTIFIE",
+          status: qualified?"EQUILIBRE_CONDITIONNEL":"SIMULATION_MANUELLE",
+          diagnostic: qualified?"BESOIN_PHASE_ZERO_JUSTIFIE":"ZERO_NON_QUALIFIE_SANS_DECISION",
           remainingInterval: { low: 0, high: 0 },
           surplusInterval: { low: 0, high: 0 },
           validEntriesCount: phaseEntries.length,
-          provenanceQualified: true,
+          provenanceQualified: qualified,
         };
       }
       continue;
@@ -251,19 +306,18 @@ export function computePhaseAndAnnualBooks(params: {
 
     const prov = phaseNeedProvenance[code];
     const provenanceQualified = Boolean(
-      hasAnnualRef &&
-      prov?.sourceRef?.trim() &&
-      prov?.referenceId?.trim() === annualNeedReferenceId?.trim() &&
-      prov?.observedStageValidated === true
+      scopeOK && phaseProvenanceValid(prov,code,proofScope,phaseObservations,phaseNeed) &&
+      !foreignProofRefs.some(ref=>ref.trim().toLowerCase()===prov?.observationProofRef?.trim().toLowerCase()) &&
+      phaseEntries.every(e=>entryEvidenceMatches(e,proofScope))
     );
 
     const effectiveStatus: LedgerStatus =
-      res.status === "BILAN_QUALIFIE" && !provenanceQualified
+      res.status !== "INCONNU_BLOQUE" && !provenanceQualified
         ? "SIMULATION_MANUELLE"
         : res.status;
 
     const effectiveDiag =
-      res.status === "BILAN_QUALIFIE" && !provenanceQualified
+      res.status !== "INCONNU_BLOQUE" && !provenanceQualified
         ? "SIMULATION_NON_QUALIFIEE_SANS_DECISION"
         : res.diagnostic;
 
@@ -326,7 +380,7 @@ export function computePhaseAndAnnualBooks(params: {
     };
   }
 
-  const allProvenanceQualified = hasAnnualRef && allTargetCodes.every((c) => phaseResults[c].provenanceQualified);
+  const allProvenanceQualified = scopeOK && allTargetCodes.every((c) => phaseResults[c].provenanceQualified);
   const remLow = allTargetCodes.reduce((s, c) => s + phaseResults[c].remainingInterval!.low, 0);
   const remHigh = allTargetCodes.reduce((s, c) => s + phaseResults[c].remainingInterval!.high, 0);
   const surLow = allTargetCodes.reduce((s, c) => s + (phaseResults[c].surplusInterval?.low ?? 0), 0);
@@ -357,7 +411,7 @@ export function computePhaseAndAnnualBooks(params: {
         ? "EQUILIBRE_CONDITIONNEL"
         : remLow <= 0 && remHigh >= 0
           ? "INDETERMINE_CHEVAUCHE_ZERO"
-          : "DEFICIT_A_EXAMINER",
+          : remHigh < 0 ? "EXCEDENT_POTENTIEL" : "DEFICIT_A_EXAMINER",
     remainingInterval: { low: remLow, high: remHigh },
     surplusInterval: { low: surLow, high: surHigh },
     phaseResults,

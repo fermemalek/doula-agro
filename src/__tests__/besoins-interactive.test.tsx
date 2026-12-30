@@ -58,6 +58,7 @@ describe("Interaction réelle BesoinsModule — Recette par phase A40/B60 et agr
     for (const pZero of ["OL3", "OL4", "OL5"]) {
       fireEvent.change(screen.getByLabelText("Phase Livre B"), { target: { value: pZero } });
       fireEvent.change(screen.getByLabelText("Justification zéro Livre B"), { target: { value: "Phase hors campagne de test synthétique" } });
+      fireEvent.change(screen.getByLabelText("Preuve absence offre phase"),{target:{value:"SYNTH-ZERO-OFFER-"+pZero}});
       fireEvent.change(screen.getByLabelText("Besoin de la phase"), { target: { value: "0" } });
       fireEvent.click(screen.getByText("Fixer"));
     }
@@ -71,6 +72,7 @@ describe("Interaction réelle BesoinsModule — Recette par phase A40/B60 et agr
       fireEvent.change(screen.getByLabelText("Assimilable max"), { target: { value: high } });
       fireEvent.change(screen.getByLabelText("Preuve Livre B"), { target: { value: proof } });
       fireEvent.change(screen.getByLabelText("Date ou lot Livre B"), { target: { value: dateLot } });
+      if(gross==="0") fireEvent.change(screen.getByLabelText("Justification zéro Livre B"), {target:{value:"Absence attestée dans ce cas fictif"}});
       const cb = screen.getByLabelText("Confirmation source Livre B") as HTMLInputElement;
       if (!cb.checked) fireEvent.click(cb);
       fireEvent.click(screen.getByText("Ajouter au registre Livre B"));
@@ -80,6 +82,7 @@ describe("Interaction réelle BesoinsModule — Recette par phase A40/B60 et agr
     addContrib("OL1", "eau", "5", "2", "4", "E-OL1", "2027-01-10");
     addContrib("OL1", "sol", "8", "3", "6", "S-OL1", "2027-01-12");
     addContrib("OL1", "fertilisant", "12", "5", "10", "F-OL1", "2027-01-15/LOT1");
+    addContrib("OL1", "organique", "0", "0", "0", "O-F-OL1", "2027-01-15/ABS");
 
     // Enregistrer -> vérifier OL1 = [20, 30] dans Livre D ET dans la ligne du tableau, mais ANNUEL BLOQUÉ car OL2 incomplète
     fireEvent.click(screen.getByText("Enregistrer le brouillon local"));
@@ -99,6 +102,7 @@ describe("Interaction réelle BesoinsModule — Recette par phase A40/B60 et agr
     addContrib("OL2", "eau", "15", "10", "12", "E-OL2", "2027-03-10");
     addContrib("OL2", "sol", "18", "10", "13", "S-OL2", "2027-03-12");
     addContrib("OL2", "fertilisant", "30", "20", "25", "F-OL2", "2027-03-15/LOT2");
+    addContrib("OL2", "organique", "0", "0", "0", "O-F-OL2", "2027-03-15/ABS");
 
     fireEvent.click(screen.getByText("Enregistrer le brouillon local"));
 
@@ -122,7 +126,7 @@ describe("Interaction réelle BesoinsModule — Recette par phase A40/B60 et agr
     expect(rawSaved).toBeTruthy();
     const parsedSaved = JSON.parse(rawSaved!);
     expect(parsedSaved.phaseNeedsByElement.K).toEqual({ OL1: 40, OL2: 60, OL3: 0, OL4: 0, OL5: 0 });
-    expect(parsedSaved.contributionsByElement.K.length).toBe(6);
+    expect(parsedSaved.contributionsByElement.K.length).toBe(8);
 
     fireEvent.change(screen.getByLabelText("Secteur homogène"), { target: { value: "S2-Ferkani" } });
     expect(document.body.textContent).not.toContain("[30, 50] kg/ha");
@@ -143,6 +147,14 @@ describe("Interaction réelle BesoinsModule — Recette par phase A40/B60 et agr
         React.createElement(BesoinsModule, { parcel: SYNTH_PARCEL, canEdit: true, onNavigate: () => {} })
       );
 
+      fireEvent.change(screen.getByLabelText("Campagne"), {target:{value:"2027"}});
+      fireEvent.change(screen.getByLabelText("Cultivar"), {target:{value:"SYNTH-CHEMLEL"}});
+      fireEvent.change(screen.getByLabelText("Porte-greffe"), {target:{value:"SYNTH-PG"}});
+      for(const label of ["Preuve racines","Preuve acquisition eau","Preuve acquisition sol","Preuve climat","Preuve feuilles"]){
+        fireEvent.change(screen.getByLabelText(label),{target:{value:"SYNTH-"+label}});
+      }
+      fireEvent.change(screen.getByLabelText("Date prochain contrôle"),{target:{value:"2027-04-01"}});
+      fireEvent.change(screen.getByLabelText("Interprétation physiologique"),{target:{value:"Cas fictif, observations synthétiques cohérentes."}});
       // 1. Contexte + référence absorption annuelle versionnée + observation phénologique datée/prouvée
       fireEvent.change(screen.getByLabelText("Surface validée"), { target: { value: "3" } });
       fireEvent.change(screen.getByLabelText("Arbres vivants"), { target: { value: "450" } });
@@ -167,14 +179,24 @@ describe("Interaction réelle BesoinsModule — Recette par phase A40/B60 et agr
       fireEvent.click(screen.getByText("Fixer"));
 
       fireEvent.change(screen.getByLabelText("Phase Livre B"), { target: { value: "OL2" } });
+      // Original defect: same OL1 proof must not be used for OL2.
+      if (!stageCb.checked) fireEvent.click(stageCb);
       fireEvent.change(screen.getByLabelText("Source ventilation phase"), { target: { value: "SPLIT-OL2-v1" } });
       fireEvent.change(screen.getByLabelText("Référence absorption phase"), { target: { value: "REF-ABS-OL-2027-v1" } });
+      fireEvent.change(screen.getByLabelText("Besoin de la phase"), { target: { value: "60" } });
+      fireEvent.click(screen.getByText("Fixer"));
+      // Test the individual observation with distinct, scoped evidence.
+      fireEvent.change(screen.getByLabelText("Phase observée"), { target: { value: "OL2" } });
+      fireEvent.change(screen.getByLabelText("Date observation"), { target: { value: "2027-03-10" } });
+      fireEvent.change(screen.getByLabelText("Preuve observation"), { target: { value: "PHOTO-OBS-2027-03" } });
+      if (!stageCb.checked) fireEvent.click(stageCb);
       fireEvent.change(screen.getByLabelText("Besoin de la phase"), { target: { value: "60" } });
       fireEvent.click(screen.getByText("Fixer"));
 
       for (const pZero of ["OL3", "OL4", "OL5"]) {
         fireEvent.change(screen.getByLabelText("Phase Livre B"), { target: { value: pZero } });
         fireEvent.change(screen.getByLabelText("Justification zéro Livre B"), { target: { value: "Phase hors campagne de test synthétique" } });
+      fireEvent.change(screen.getByLabelText("Preuve absence offre phase"),{target:{value:"SYNTH-ZERO-OFFER-"+pZero}});
         fireEvent.change(screen.getByLabelText("Besoin de la phase"), { target: { value: "0" } });
         fireEvent.click(screen.getByText("Fixer"));
       }
@@ -188,6 +210,7 @@ describe("Interaction réelle BesoinsModule — Recette par phase A40/B60 et agr
         fireEvent.change(screen.getByLabelText("Assimilable max"), { target: { value: high } });
         fireEvent.change(screen.getByLabelText("Preuve Livre B"), { target: { value: proof } });
         fireEvent.change(screen.getByLabelText("Date ou lot Livre B"), { target: { value: dateLot } });
+      if(gross==="0") fireEvent.change(screen.getByLabelText("Justification zéro Livre B"), {target:{value:"Absence attestée dans ce cas fictif"}});
         const cb = screen.getByLabelText("Confirmation source Livre B") as HTMLInputElement;
         if (!cb.checked) fireEvent.click(cb);
         fireEvent.click(screen.getByText("Ajouter au registre Livre B"));
@@ -196,10 +219,12 @@ describe("Interaction réelle BesoinsModule — Recette par phase A40/B60 et agr
       addContrib("OL1", "eau", "5", "2", "4", "E-Q-OL1", "2027-01-10");
       addContrib("OL1", "sol", "8", "3", "6", "S-Q-OL1", "2027-01-12");
       addContrib("OL1", "fertilisant", "12", "5", "10", "F-Q-OL1", "2027-01-15/LOT1");
+    addContrib("OL1", "organique", "0", "0", "0", "O-F-Q-OL1", "2027-01-15/ABS");
 
       addContrib("OL2", "eau", "15", "10", "12", "E-Q-OL2", "2027-03-10");
       addContrib("OL2", "sol", "18", "10", "13", "S-Q-OL2", "2027-03-12");
       addContrib("OL2", "fertilisant", "30", "20", "25", "F-Q-OL2", "2027-03-15/LOT2");
+    addContrib("OL2", "organique", "0", "0", "0", "O-F-Q-OL2", "2027-03-15/ABS");
 
       // 3. Sauvegarde -> BILAN_QUALIFIE atteint via UI
       fireEvent.click(screen.getByText("Enregistrer le brouillon local"));
@@ -209,6 +234,7 @@ describe("Interaction réelle BesoinsModule — Recette par phase A40/B60 et agr
       // 4. Rechargement (unmount + render) -> BILAN_QUALIFIE + provenance persistés
       unmount();
       render(React.createElement(BesoinsModule, { parcel: SYNTH_PARCEL, canEdit: true, onNavigate: () => {} }));
+      fireEvent.change(screen.getByLabelText("Campagne"), {target:{value:"2027"}});
       expect(document.body.textContent).toContain("BILAN_QUALIFIE");
       expect(document.body.textContent).toContain("[30, 50] kg/ha");
 
@@ -220,13 +246,26 @@ describe("Interaction réelle BesoinsModule — Recette par phase A40/B60 et agr
       expect(exportedJson.viewSummary.annualSummary.status).toBe("BILAN_QUALIFIE");
       expect(exportedJson.viewSummary.annualSummary.remainingInterval).toEqual({ low: 30, high: 50 });
       expect(exportedJson.draft.annualNeedReferenceIdByElement.K).toBe("REF-ABS-OL-2027-v1");
-      expect(exportedJson.draft.phaseNeedProvenanceByElement.K.OL1).toEqual({
+      expect(exportedJson.draft.phaseNeedProvenanceByElement.K.OL1).toMatchObject({
         sourceRef: "SPLIT-OL1-v1",
         referenceId: "REF-ABS-OL-2027-v1",
         observedStageValidated: true,
+        phaseCode:"OL1",observationDate:"2027-02-15",observationProofRef:"PHOTO-OBS-2027-02",
       });
 
-      // 6. Modification / effacement de la référence annuelle -> retour immédiat à SIMULATION_MANUELLE
+      // 6. Retrait de preuve et rechargement, rétablissement texte seul insuffisant.
+      fireEvent.change(screen.getByLabelText("Phase observée"), {target:{value:"OL1"}});
+      fireEvent.change(screen.getByLabelText("Preuve observation"), {target:{value:""}});
+      expect(document.body.textContent).not.toContain("BILAN_QUALIFIE");
+      fireEvent.click(screen.getByText("Enregistrer le brouillon local"));
+      cleanup();
+      render(React.createElement(BesoinsModule,{parcel:SYNTH_PARCEL,canEdit:true,onNavigate:()=>{}}));
+      fireEvent.change(screen.getByLabelText("Campagne"), {target:{value:"2027"}});
+      expect(document.body.textContent).not.toContain("BILAN_QUALIFIE");
+      fireEvent.change(screen.getByLabelText("Preuve observation"), {target:{value:"PHOTO-OBS-2027-02"}});
+      expect(document.body.textContent).not.toContain("BILAN_QUALIFIE");
+
+      // 7. Modification / effacement de la référence annuelle -> retour immédiat à SIMULATION_MANUELLE
       fireEvent.change(screen.getByLabelText("Référence absorption annuelle"), { target: { value: "REF-ABS-OL-2027-v2" } });
       expect(document.body.textContent).toContain("SIMULATION_MANUELLE");
       expect(document.body.textContent).not.toContain("BILAN_QUALIFIE");

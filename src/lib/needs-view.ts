@@ -21,6 +21,12 @@ const phaseTemplates:Record<string,Array<[string,string]>>={
   pommier:[["PO1","Dormance / débourrement"],["PO2","Débourrement — floraison"],["PO3","Floraison — fin de croissance des pousses"],["PO4","Grossissement — maturation"],["PO5","Récolte"],["PO6","Post-récolte — dormance"]],
   nectarine:[["NE1","Dormance"],["NE2","Gonflement bourgeons / floraison"],["NE3","Nouaison / croissance I"],["NE4","Durcissement du noyau"],["NE5","Grossissement II/III — maturité"],["NE6","Récolte — post-récolte"]]
 };
+/** Unique calendrier canonique métier, partagé entre la vue et le moteur.
+ * Ne jamais laisser un appelant réduire une campagne en omettant des phases.
+ */
+export function canonicalPhaseCodes(crop:string):readonly string[] {
+  return Object.prototype.hasOwnProperty.call(phaseTemplates,crop) ? phaseTemplates[crop].map(([code])=>code) : [];
+}
 export type ParcelShape={id:string;name:string;type:string;info:Record<string,unknown>};
 export function campaignBounds(crop:string,year:number) {
   if (!Number.isInteger(year) || year<1900 || year>2100) return null;

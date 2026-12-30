@@ -84,6 +84,7 @@ describe("Recette fonctionnelle AG-BESOINS-003 — Livre B réel, blocage confli
           { key: "eau-k-1", phaseCode: "OL1", sourceType: "eau", label: "Eau synth", unit: "kg élément/ha", grossValue: 20, low: 10, high: 15, qualified: true, proofRef: "LAB-E1", dateOrLot: "2026-02-10" },
           { key: "sol-k-1", phaseCode: "OL1", sourceType: "sol", label: "Sol synth", unit: "kg élément/ha", grossValue: 25, low: 15, high: 20, qualified: true, proofRef: "LAB-S1", dateOrLot: "2026-02-12" },
           { key: "fert-k-1", phaseCode: "OL1", sourceType: "fertilisant", label: "Engrais exécuté", unit: "kg élément/ha", grossValue: 40, low: 25, high: 35, qualified: true, proofRef: "EXEC-1", dateOrLot: "2026-02-15/L1" },
+          {key:"org-k-1",phaseCode:"OL1",sourceType:"organique",label:"Absent synthétique",unit:"kg élément/ha",grossValue:0,low:0,high:0,qualified:true,proofRef:"ORG-ABS",dateOrLot:"2026-02-15",zeroJustification:"Absence constatée fictive"},
         ],
       },
     };
@@ -98,7 +99,7 @@ describe("Recette fonctionnelle AG-BESOINS-003 — Livre B réel, blocage confli
     );
 
     expect(html).toContain("[30, 50] kg/ha");
-    expect(html).toContain("3 source(s) qualifiée(s)");
+    expect(html).toContain("4 source(s) qualifiée(s)");
 
     const exp = await buildNeedsOfflineExport({
       parcelId: "p3",
