@@ -130,7 +130,7 @@ describe("Interaction réelle BesoinsModule — Recette par phase A40/B60 et agr
 
     fireEvent.change(screen.getByLabelText("Secteur homogène"), { target: { value: "S2-Ferkani" } });
     expect(document.body.textContent).not.toContain("[30, 50] kg/ha");
-  });
+  }, 20000); // Parcours DOM long : le runner CI a mesuré 6,8 s.
 
   it("parcours UI complet vers BILAN_QUALIFIE (sans JSON), sauvegarde/rechargement, export JSON réel, puis retour SIMULATION_MANUELLE si preuve modifiée ou effacée", async () => {
     const capturedBlobs: Blob[] = [];
@@ -277,5 +277,5 @@ describe("Interaction réelle BesoinsModule — Recette par phase A40/B60 et agr
       URL.createObjectURL = origCreateObjectURL;
       URL.revokeObjectURL = origRevokeObjectURL;
     }
-  });
+  }, 20000); // Conserve les assertions du parcours complet en CI.
 });
