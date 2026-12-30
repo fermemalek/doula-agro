@@ -38,7 +38,8 @@ export async function diagnoseWindForDate(isoDate: string): Promise<WindDiag | n
         best = slot;
       }
     }
-    const wind = best.wind?.speed ?? 0;
+    const wind = best.wind?.speed;
+    if (typeof wind !== "number" || !Number.isFinite(wind) || wind < 0) return null;
     const windKmhExact = wind * 3.6;
     const isOk = windKmhExact < WIND_LIMIT_KMH;
     return {
@@ -68,11 +69,11 @@ export function evaluateWeatherFreshness(
 ): WeatherFreshnessResult {
   if (!timestampIso) return { status: "unknown", ageMinutes: null };
   const ts = Date.parse(timestampIso);
-  if (!Number.isFinite(ts)) return { status: "unknown", ageMinutes: null };
-  const ageMin = Math.max(0, Math.round((nowMs - ts) / 60000));
+  if (!Number.isFinite(ts) || !Number.isFinite(nowMs) || !Number.isFinite(maxAgeMinutes) || maxAgeMinutes < 0 || ts > nowMs) return { status: "unknown", ageMinutes: null };
+  const ageMin = (nowMs - ts) / 60000;
   return {
     status: ageMin > maxAgeMinutes ? "stale" : "fresh",
-    ageMinutes: ageMin,
+    ageMinutes: Math.round(ageMin),
   };
 }
 
