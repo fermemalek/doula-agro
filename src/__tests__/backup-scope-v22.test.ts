@@ -1,7 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
 import { buildBackupExportSnapshot, sha256Hex, SUPABASE_EXPORT_TABLES, type ReadOnlySupabaseClient, type IndexedDbExportEntry } from "../lib/backup-export";
 
+import { IS_ISOLATED_TEST_MODE } from "../integrations/supabase/client";
 const id="test-account";
+const env=IS_ISOLATED_TEST_MODE ? "isolated" : "prod";
+const otherEnv=IS_ISOLATED_TEST_MODE ? "prod" : "isolated";
+const currentDraftKey=`doula_reco_draft_v2_${env}_${id}`;
+const wrongEnvDraftKey=`doula_reco_draft_v2_${otherEnv}_${id}`;
+const wrongAccountDraftKey=`doula_reco_draft_v2_${env}_other-account`;
 const fixture = (table: string, rows: unknown[] = [{id:"fixture"}]) => ({
   select: vi.fn((_fields:string, _options:unknown) => ({
     order: vi.fn((_column:string,_direction:unknown) => ({
@@ -68,13 +74,13 @@ describe("FM-EXPORT-009 V2.2 — périmètre AG et confidentialité", ()=>{
       "doula_seed_bordereau_002_2026","doula-meteo-max-temp","doula_team_members_migrated_real_7_v1",
       "doula_seed_bordereau_2026_03","doula_team_members_v1",
       "doula-needs-draft-v1:p3:2027","doula-needs-draft-v1:p3:Secteur Nord:2027",
-      "doula_observed_stage_v1_olivier","prevision-unit-p3","doula_reco_draft_v2_isolated_test-account"
+      "doula_observed_stage_v1_olivier","prevision-unit-p3",currentDraftKey
     ];
     const denied=[
       "doula-ovin-stock","doula-ovin-animals","assistant-memoire-recovery-key","assistant-memoire",
       "firebaseLocalStorage","doula-role:test-account","doula-last-uid","doula-device-id","doula-active-role",
       "doula-users-cache","sb-test-auth-token","arbitrary-recovery-key","doula-recovery-key",
-      "doula_reco_draft_v2_prod_test-account","doula_reco_draft_v2_isolated_other-account","doula-needs-draft-v1:evil:session-token"
+      wrongEnvDraftKey,wrongAccountDraftKey,"doula-needs-draft-v1:evil:session-token"
     ];
     const data=Object.fromEntries([...allowed.map(k=>[k,'{"business":"fic"}']),...denied.map(k=>[k,"CANARY_OTHER_APP"])]);
     const storage=fakeStorage(data);
@@ -126,7 +132,7 @@ describe("FM-EXPORT-009 V2.2 — périmètre AG et confidentialité", ()=>{
 
   it("ne lit aucune table sans session et exclut les brouillons compte non vérifié",async()=>{
     const from=vi.fn(t=>fixture(t,[]));
-    const storage=fakeStorage({"doula-reminders":"[]","doula_reco_draft_v2_isolated_test-account":"CANARY_OTHER_ACCOUNT"});
+    const storage=fakeStorage({"doula-reminders":"[]",[currentDraftKey]:"CANARY_OTHER_ACCOUNT"});
     const result=await buildBackupExportSnapshot({storage,readIndexedDB:async()=>[cleanDB()],
       supabaseClient:{auth:{getSession:async()=>({data:{session:null}})},from}});
     expect(from).not.toHaveBeenCalled();
@@ -137,7 +143,7 @@ describe("FM-EXPORT-009 V2.2 — périmètre AG et confidentialité", ()=>{
 
   it("désavoue un compte de session différent du compte vérifié et un JSON malformé contenant un secret",async()=>{
     const storage=fakeStorage({
-      "doula_reco_draft_v2_isolated_test-account":"CANARY_WRONG_SESSION",
+      [currentDraftKey]:"CANARY_WRONG_SESSION",
       "doula-suppliers":'{"recovery-key":"CANARY_MALFORMED"',
     });
     const result=await buildBackupExportSnapshot({storage,readIndexedDB:async()=>[cleanDB()],
@@ -145,7 +151,7 @@ describe("FM-EXPORT-009 V2.2 — périmètre AG et confidentialité", ()=>{
     expect(result.scope.draftAccountVerified).toBe(false);
     expect(JSON.stringify(result)).not.toContain("CANARY_");
     expect(result.data.local.localStorage["doula-suppliers"]).toBe("[EXCLU_DE_L_EXPORT]");
-    expect(storage.getItem).not.toHaveBeenCalledWith("doula_reco_draft_v2_isolated_test-account");
+    expect(storage.getItem).not.toHaveBeenCalledWith(currentDraftKey);
   });
 
   it("ne prétend pas qu'une base AG absente ou un store manquant soit prouvé vide",async()=>{
