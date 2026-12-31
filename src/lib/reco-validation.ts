@@ -546,9 +546,9 @@ export async function replaceOlderHistoricalRecosForSpecies({
       // Seulement les recos antérieures ou égales à aujourd'hui
       if (rDate && rDate <= recoDate) {
         const rParcelIds: string[] = Array.isArray(r.parcel_ids) ? r.parcel_ids : [];
-        const hasOverlap = rParcelIds.some((pId) => targetParcelIds.has(pId));
+        const fullyCovered = rParcelIds.length > 0 && rParcelIds.every((pId) => targetParcelIds.has(pId));
 
-        if (hasOverlap) {
+        if (fullyCovered) {
           // Vérifier si cette reco ne concerne QUE ces espèces/parcelles ou partagées
           replacedRecoIds.push(r.id);
 
