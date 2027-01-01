@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { PlanDraftConflictError } from "@/lib/plan-draft-guard";
 import { supabase } from "@/integrations/supabase/client";
 import { useRealtimeInvalidate } from "./realtime";
 import { sendRemotePushAlert } from "@/lib/push-fcm";
@@ -88,6 +89,10 @@ export interface CreateAlertInput {
   tree_id?: string | null;
   l?: number | null;
   p?: number | null;
+  /** Optional expected subject for a draft captured earlier; not sent to the database. */
+  expected_actor_id?: string;
+  /** In-memory draft check, intentionally excluded from cloud/outbox payload. */
+  validate_before_enqueue?: () => boolean;
   /** UI role at the moment of declaration (separate from authenticated identity). */
   source_role?: "admin" | "executant" | "ingenieur";
 }
@@ -97,9 +102,18 @@ export function useAlertActions() {
 
   const create = useMutation({
     mutationFn: async (input: CreateAlertInput) => {
+      // For a guarded draft, load the queue module before the final auth/presence check.
+      // No await between that check and optimistic insertion/enqueue invocation.
+      if(input.validate_before_enqueue && !input.validate_before_enqueue())throw new PlanDraftConflictError();
+      const { enqueueOp } = await import("@/lib/offline/sync-engine");
       const { data: { session: __s } } = await supabase.auth.getSession();
       const u = { user: __s?.user ?? null };
-      if (!u.user) throw new Error("Non authentifié");
+      if (!u.user) {
+        if(input.expected_actor_id!==undefined||input.validate_before_enqueue)throw new PlanDraftConflictError();
+        throw new Error("Non authentifié");
+      }
+      if((input.expected_actor_id!==undefined && input.expected_actor_id!==u.user.id)||
+         (input.validate_before_enqueue && !input.validate_before_enqueue()))throw new PlanDraftConflictError();
       const client_id = crypto.randomUUID();
       const nowIso = new Date().toISOString();
       // Optimistic insert so the new alert shows up immediately everywhere
@@ -127,7 +141,6 @@ export function useAlertActions() {
         };
         return [optimistic, ...(prev ?? [])];
       });
-      const { enqueueOp } = await import("@/lib/offline/sync-engine");
       await enqueueOp({
         client_id,
         op: "alert.create",

@@ -1,0 +1,35 @@
+appId: com.fermemalek.doulaagro.test
+---
+# Read-only role navigation, synthetic sandbox session; not real Auth or transactions.
+- launchApp:
+    clearState: true
+- extendedWaitUntil:
+    visible: "Doula Agro"
+    timeout: 25000
+- assertVisible: "SANDBOX"
+- assertVisible:
+    text: ".*MODE RECETTE ISOLÉE.*"
+- assertVisible:
+    text: ".*Connexion fictive locale uniquement.*"
+- assertVisible:
+    text: ".*Aucun appel ni écriture vers la base de production Supabase.*"
+- assertNotVisible: "Ex: jean ou jean@example.com"
+- assertNotVisible: "Se connecter"
+- tapOn:
+    text: '^Exécutant Test \(Fictif — FR\)$'
+- extendedWaitUntil:
+    visible: "Anomalies à traiter"
+    timeout: 25000
+- assertVisible: "Aujourd'hui"
+- tapOn: "Parcelles"
+- extendedWaitUntil:
+    visible: "Parcelles"
+    timeout: 25000
+- assertNotVisible: "Anomalies à traiter"
+- tapOn: "Profil"
+- extendedWaitUntil:
+    visible:
+      text: '^Exécutant Test \(Fictif\)$'
+    timeout: 25000
+- assertVisible: "Profil"
+- assertNotVisible: "Changer de profil actif"
