@@ -40,10 +40,44 @@ def manifests(app_xml,test_xml):
     apps=a.findall('application');require(len(apps)==1,'app manifest application missing or ambiguous')
     require(apps[0].get(ANDROID+'allowBackup')=='false' and apps[0].get(ANDROID+'usesCleartextTraffic')=='false','app backup/cleartext hardening not confirmed')
 
+NUMBERED_SIGNER=re.compile(rb'Signer #([1-9][0-9]*) certificate SHA-256 digest: ([a-fA-F0-9]{64})[ \t]*')
+RANGE_SIGNER=re.compile(rb'Signer \(minSdkVersion=[0-9]+(?: \(dev release=true\))?, maxSdkVersion=[0-9]+\) certificate SHA-256 digest: [a-fA-F0-9]{64}[ \t]*')
+SIGNER_COUNT=re.compile(rb'Number of signers: (0|[1-9][0-9]*)[ \t]*')
+
+def count_bucket(n):
+    return '0' if n==0 else '1' if n==1 else 'multiple'
+
+def signer_observation(raw):
+    # All certificate values remain in memory. Source Stamp certificates are not
+    # APK signers; AOSP prints them separately. No raw output reaches logs.
+    lines=raw.splitlines()
+    count_lines=[line for line in lines if line.startswith(b'Number of signers')]
+    count_matches=[SIGNER_COUNT.fullmatch(line) for line in count_lines]
+    declared='unknown'
+    if len(count_matches)==1 and count_matches[0]:
+        n=count_matches[0].group(1)
+        declared='0' if n==b'0' else '1' if n==b'1' else 'multiple'
+    verified=lines.count(b'Verifies')==1
+    candidates=[line for line in lines if line.startswith(b'Signer') and b'certificate SHA-256 digest:' in line]
+    numbered=[m for line in candidates if (m:=NUMBERED_SIGNER.fullmatch(line))]
+    ranged=[m for line in candidates if (m:=RANGE_SIGNER.fullmatch(line))]
+    other=len(candidates)-len(numbered)-len(ranged)
+    unique_numbered=(len(numbered)==1 and numbered[0].group(1)==b'1')
+    return verified,count_bucket(len(count_lines)),declared,numbered,ranged,other,unique_numbered
+
+def report_signer_observation(label,raw):
+    require(label in ('APP','TEST'),'invalid signer diagnostic label')
+    verified,count_rows,declared,numbered,ranged,other,unique_numbered=signer_observation(raw)
+    # Closed alphabet only: booleans, 0/1/multiple/unknown, known branch labels.
+    print(f'SIGNER_DIAG_{label}: verified_banner={str(verified).lower()} count_rows={count_rows} declared_signers={declared} numbered_digest_rows={count_bucket(len(numbered))} range_digest_rows={count_bucket(len(ranged))} other_digest_rows={count_bucket(other)} numbered_index_one={str(unique_numbered).lower()}')
+
 def signer(raw):
-    lines=re.findall(rb'^Signer #(\d+) certificate SHA-256 digest: ([a-fA-F0-9]{64})\s*$',raw,re.M)
-    require(len(lines)==1 and lines[0][0]==b'1','single APK signer not confirmed')
-    return lines[0][1].lower()
+    verified,count_rows,declared,numbered,ranged,other,unique_numbered=signer_observation(raw)
+    # Deliberately do not accept v3.1/range format or unknown/ambiguous output.
+    # Require independent verbose count, verification banner and a single #1
+    # certificate digest, in addition to the existing subprocess exit check.
+    require(verified and count_rows=='1' and declared=='1' and unique_numbered and not ranged and other==0,'single APK signer not confirmed')
+    return numbered[0].group(2).lower()
 
 def packaged_assets(apk):
     with zipfile.ZipFile(apk) as z:
@@ -79,8 +113,13 @@ def main():
         require(bool(tree.strip()) and b'android.permission.INTERNET' not in tree,'manifest tree INTERNET or unreadable')
         if apk==app: run(sys.executable,'-I','.github/scripts/verify-isolated-apk-manifest.py',stdin=tree)
     manifests(run(analyzer,'manifest','print',app),run(analyzer,'manifest','print',test))
-    sa=signer(run(sign,'verify','--min-sdk-version',API,'--max-sdk-version',API,'--print-certs',app))
-    st=signer(run(sign,'verify','--min-sdk-version',API,'--max-sdk-version',API,'--print-certs',test))
+    print('SIGNER_DIAG_BUILD_TOOLS='+tools.name)
+    app_signature=run(sign,'verify','--min-sdk-version',API,'--max-sdk-version',API,'--verbose','--print-certs',app)
+    report_signer_observation('APP',app_signature)
+    test_signature=run(sign,'verify','--min-sdk-version',API,'--max-sdk-version',API,'--verbose','--print-certs',test)
+    report_signer_observation('TEST',test_signature)
+    sa=signer(app_signature)
+    st=signer(test_signature)
     require(sa==st,'APK signer mismatch at API34')
     packaged_assets(app)
     code=run(analyzer,'dex','code','--class',CLASS,'--method',METHOD,test)
