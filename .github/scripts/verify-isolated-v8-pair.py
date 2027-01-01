@@ -43,6 +43,21 @@ def manifests(app_xml,test_xml):
 NUMBERED_SIGNER=re.compile(rb'Signer #([1-9][0-9]*) certificate SHA-256 digest: ([a-fA-F0-9]{64})[ \t]*')
 RANGE_SIGNER=re.compile(rb'Signer \(minSdkVersion=[0-9]+(?: \(dev release=true\))?, maxSdkVersion=[0-9]+\) certificate SHA-256 digest: [a-fA-F0-9]{64}[ \t]*')
 SIGNER_COUNT=re.compile(rb'Number of signers: (0|[1-9][0-9]*)[ \t]*')
+# SDK37 names the actual v3 scheme rather than the old numbered label.
+# AOSP/R8 documents the plain prefix and apksig getV3SignerName documents
+# the explicit min/max variant. A development-release range is not accepted.
+V3_PLAIN=re.compile(rb'V3\.0 Signer: certificate SHA-256 digest: ([a-fA-F0-9]{64})[ \t]*')
+V3_RANGE=re.compile(rb'V3\.0 Signer: \(minSdkVersion=([1-9][0-9]{0,9}), maxSdkVersion=([1-9][0-9]{0,9})\) certificate SHA-256 digest: ([a-fA-F0-9]{64})[ \t]*')
+SOURCE_STAMP=re.compile(rb'Source Stamp Signer:? certificate SHA-256 digest: [a-fA-F0-9]{64}[ \t]*')
+
+def scheme_flag(lines,version):
+    prefix=f'Verified using v{version} scheme (APK Signature Scheme v{version}): '.encode()
+    rows=[line for line in lines if line.startswith(f'Verified using v{version} scheme'.encode())]
+    if rows==[prefix+b'true']:return 'true'
+    if rows==[prefix+b'false']:return 'false'
+    if not rows:return 'absent'
+    return 'ambiguous'
+
 
 def count_bucket(n):
     return '0' if n==0 else '1' if n==1 else 'multiple'
@@ -58,26 +73,40 @@ def signer_observation(raw):
         n=count_matches[0].group(1)
         declared='0' if n==b'0' else '1' if n==b'1' else 'multiple'
     verified=lines.count(b'Verifies')==1
-    candidates=[line for line in lines if line.startswith(b'Signer') and b'certificate SHA-256 digest:' in line]
+    # Inspect all certificate-digest labels, not just old 'Signer' prefixes.
+    # Exclude only the documented Source Stamp certificate format, never
+    # another signing scheme, public-key digest, or unknown certificate row.
+    candidates=[line for line in lines if b'certificate SHA-256 digest:' in line and not SOURCE_STAMP.fullmatch(line)]
     numbered=[m for line in candidates if (m:=NUMBERED_SIGNER.fullmatch(line))]
     ranged=[m for line in candidates if (m:=RANGE_SIGNER.fullmatch(line))]
-    other=len(candidates)-len(numbered)-len(ranged)
+    v3_plain=[m for line in candidates if (m:=V3_PLAIN.fullmatch(line))]
+    v3_ranged=[m for line in candidates if (m:=V3_RANGE.fullmatch(line))]
+    coverage=(len(v3_ranged)==1 and 1<=int(v3_ranged[0].group(1))<=API<=int(v3_ranged[0].group(2))<=2147483647)
+    other=len(candidates)-len(numbered)-len(ranged)-len(v3_plain)-len(v3_ranged)
     unique_numbered=(len(numbered)==1 and numbered[0].group(1)==b'1')
-    return verified,count_bucket(len(count_lines)),declared,numbered,ranged,other,unique_numbered
+    v3,v31,v32=(scheme_flag(lines,v) for v in ('3','3.1','3.2'))
+    return verified,count_bucket(len(count_lines)),declared,numbered,ranged,other,unique_numbered,v3_plain,v3_ranged,coverage,v3,v31,v32
+
 
 def report_signer_observation(label,raw):
     require(label in ('APP','TEST'),'invalid signer diagnostic label')
-    verified,count_rows,declared,numbered,ranged,other,unique_numbered=signer_observation(raw)
+    verified,count_rows,declared,numbered,ranged,other,unique_numbered,v3_plain,v3_ranged,coverage,v3,v31,v32=signer_observation(raw)
     # Closed alphabet only: booleans, 0/1/multiple/unknown, known branch labels.
-    print(f'SIGNER_DIAG_{label}: verified_banner={str(verified).lower()} count_rows={count_rows} declared_signers={declared} numbered_digest_rows={count_bucket(len(numbered))} range_digest_rows={count_bucket(len(ranged))} other_digest_rows={count_bucket(other)} numbered_index_one={str(unique_numbered).lower()}')
+    print(f'SIGNER_DIAG_{label}: verified_banner={str(verified).lower()} count_rows={count_rows} declared_signers={declared} numbered_digest_rows={count_bucket(len(numbered))} range_digest_rows={count_bucket(len(ranged))} other_digest_rows={count_bucket(other)} numbered_index_one={str(unique_numbered).lower()} v3_plain_rows={count_bucket(len(v3_plain))} v3_ranged_rows={count_bucket(len(v3_ranged))} v3_range_covers_api34={str(coverage).lower()} v3_verified={v3} v31_verified={v31} v32_verified={v32}')
 
-def signer(raw):
-    verified,count_rows,declared,numbered,ranged,other,unique_numbered=signer_observation(raw)
-    # Deliberately do not accept v3.1/range format or unknown/ambiguous output.
-    # Require independent verbose count, verification banner and a single #1
-    # certificate digest, in addition to the existing subprocess exit check.
-    require(verified and count_rows=='1' and declared=='1' and unique_numbered and not ranged and other==0,'single APK signer not confirmed')
-    return numbered[0].group(2).lower()
+def signer(raw,build_tools=None):
+    verified,count_rows,declared,numbered,ranged,other,unique_numbered,v3_plain,v3_ranged,coverage,v3,v31,v32=signer_observation(raw)
+    require(verified and count_rows=='1' and declared=='1' and not ranged and other==0,'single APK signer not confirmed')
+    # Retain the old numbered proof. Do not mix old/new labels.
+    if build_tools!='37.0.0' and unique_numbered and not v3_plain and not v3_ranged:
+        return numbered[0].group(2).lower()
+    # Accept this new spelling only for the observed, documented SDK37.0.0.
+    # The verified API=34 command, exact v3 scheme evidence and one signer
+    # digest together identify a single certificate; no rotation/hybrid/scheme
+    # ambiguity, duplicate rows or unsupported ranges are accepted.
+    require(build_tools=='37.0.0' and not numbered and v3=='true' and v31=='false' and v32 in ('false','absent')
+        and len(v3_plain)+len(v3_ranged)==1 and (not v3_ranged or coverage),'single APK signer not confirmed')
+    return (v3_plain[0].group(1) if v3_plain else v3_ranged[0].group(3)).lower()
 
 def packaged_assets(apk):
     with zipfile.ZipFile(apk) as z:
@@ -118,8 +147,8 @@ def main():
     report_signer_observation('APP',app_signature)
     test_signature=run(sign,'verify','--min-sdk-version',API,'--max-sdk-version',API,'--verbose','--print-certs',test)
     report_signer_observation('TEST',test_signature)
-    sa=signer(app_signature)
-    st=signer(test_signature)
+    sa=signer(app_signature,tools.name)
+    st=signer(test_signature,tools.name)
     require(sa==st,'APK signer mismatch at API34')
     packaged_assets(app)
     code=run(analyzer,'dex','code','--class',CLASS,'--method',METHOD,test)
