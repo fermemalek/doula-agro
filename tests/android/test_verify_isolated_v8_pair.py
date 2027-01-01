@@ -5,6 +5,9 @@ spec=importlib.util.spec_from_file_location('v8',path);v=importlib.util.module_f
 A=f'''<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="{v.APP}"><uses-sdk android:minSdkVersion="24" android:targetSdkVersion="36"/><uses-permission android:name="android.permission.CAMERA"/><application android:allowBackup="false" android:usesCleartextTraffic="false"/></manifest>'''.encode()
 T=f'''<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="{v.TEST}"><uses-sdk android:minSdkVersion="24"/><instrumentation android:name="{v.RUNNER}" android:targetPackage="{v.APP}"/><application/></manifest>'''.encode()
 S=b'Verifies\nNumber of signers: 1\nSigner #1 certificate SHA-256 digest: '+b'a'*64+b'\n'
+S37_FLAGS=b'Verifies\nVerified using v3 scheme (APK Signature Scheme v3): true\nVerified using v3.1 scheme (APK Signature Scheme v3.1): false\nVerified using v3.2 scheme (APK Signature Scheme v3.2): false\nNumber of signers: 1\n'
+S37=S37_FLAGS+b'V3.0 Signer: certificate SHA-256 digest: '+b'a'*64+b'\n'
+S37_RANGE=S37_FLAGS+b'V3.0 Signer: (minSdkVersion=28, maxSdkVersion=2147483647) certificate SHA-256 digest: '+b'a'*64+b'\n'
 class PairTests(unittest.TestCase):
  def test_positive_manifest(self):v.manifests(A,T)
  def test_internet_both(self):
@@ -36,6 +39,37 @@ class PairTests(unittest.TestCase):
   with self.assertRaises(v.Refusal):v.signer(unknown)
  def test_source_stamp_not_apk_signer(self):
   self.assertEqual(v.signer(S+b'Source Stamp Signer certificate SHA-256 digest: '+b'f'*64+b'\n'),b'a'*64)
+ def test_sdk37_strict_plain_and_range(self):
+  for raw in (S37,S37_RANGE,S37.replace(b'Verified using v3.2 scheme (APK Signature Scheme v3.2): false\n',b'')):
+   self.assertEqual(v.signer(raw,'37.0.0'),b'a'*64)
+  for version in (None,'36.0.0','37.0.1','38.0.0'):
+   with self.assertRaises(v.Refusal):v.signer(S37,version)
+  with self.assertRaises(v.Refusal):v.signer(S,'37.0.0')
+ def test_sdk37_rejects_ambiguity_or_inapplicable_scheme(self):
+  cases=[S37+S37, S37.replace(b'Number of signers: 1',b'Number of signers: 2'),
+   S37.replace(b'Verifies\n',b''), S37.replace(b'Verified using v3 scheme (APK Signature Scheme v3): true',b'Verified using v3 scheme (APK Signature Scheme v3): false'),
+   S37.replace(b'v3.1): false',b'v3.1): true'),S37.replace(b'v3.2): false',b'v3.2): true'),
+   S37+b'Verified using v3.1 scheme (malformed)\n',S37.replace(b'Verified using v3.1 scheme (APK Signature Scheme v3.1): false\n',b''),
+   S37.replace(b'V3.0 Signer:',b'V3.1 Signer:'),S37.replace(b'V3.0 Signer:',b'V2 Signer:'),
+   S37.replace(b'V3.0 Signer:',b'V3.2 Hybrid Classical Signer:'),
+   S37+b'Unknown Signer: certificate SHA-256 digest: '+b'b'*64+b'\n',
+   S37+b'V3.1 Signer: certificate SHA-256 digest: '+b'a'*64+b'\n',
+   S37+b'Signer #1 certificate SHA-256 digest: '+b'a'*64+b'\n',
+   S37+b'V3.0 Signer: (minSdkVersion=28, maxSdkVersion=34) certificate SHA-256 digest: '+b'a'*64+b'\n',
+   S37_RANGE.replace(b'minSdkVersion=28',b'minSdkVersion=35'),S37_RANGE.replace(b'maxSdkVersion=2147483647',b'maxSdkVersion=33'),
+   S37_RANGE.replace(b'maxSdkVersion=2147483647',b'maxSdkVersion=2147483648'),
+   S37_RANGE.replace(b'minSdkVersion=28',b'minSdkVersion=28 (dev release=true)'),
+   S37.replace(b'a'*64,b'a'*63),S37.replace(b'certificate SHA-256 digest',b'public key SHA-256 digest')]
+  for raw in cases:
+   with self.subTest(case=cases.index(raw)):
+    with self.assertRaises(v.Refusal):v.signer(raw,'37.0.0')
+ def test_sdk37_sanitized_labels_and_source_stamp(self):
+  raw=S37_RANGE+b'Source Stamp Signer: certificate SHA-256 digest: '+b'f'*64+b'\n'
+  self.assertEqual(v.signer(raw,'37.0.0'),b'a'*64)
+  out=io.StringIO()
+  with contextlib.redirect_stdout(out):v.report_signer_observation('APP',raw)
+  self.assertIn('v3_ranged_rows=1 v3_range_covers_api34=true v3_verified=true v31_verified=false',out.getvalue())
+  self.assertNotIn('a'*64,out.getvalue());self.assertNotIn('f'*64,out.getvalue());self.assertNotIn('2147483647',out.getvalue())
  def test_packaged_asset_guard(self):
   with tempfile.TemporaryDirectory() as tmp:
    p=pathlib.Path(tmp)/'x.apk'
@@ -52,7 +86,7 @@ class PairTests(unittest.TestCase):
     with zipfile.ZipFile(a,'w') as z:z.writestr('assets/public/index.html','');z.writestr('assets/public/main.js',v.FAKE)
     t.write_bytes(b'fictive test APK')
     sdk=root/'sdk';(sdk/'build-tools/36.0.0').mkdir(parents=True);analyzer=sdk/'cmdline-tools/latest/bin/apkanalyzer';analyzer.parent.mkdir(parents=True);analyzer.touch()
-    mode={'bad':''}
+    mode={'bad':'','sdk37':False}
     def fake(*args,stdin=None):
      args=[str(x) for x in args];apk=args[-1];is_app=apk.endswith('doula-agro-debug.apk');pkg=v.APP if is_app else v.TEST
      if 'badging' in args:return f"package: name='{pkg}' versionCode='1'\n".encode()
@@ -62,15 +96,22 @@ class PairTests(unittest.TestCase):
      if 'manifest' in args and 'print' in args:return A if is_app else T
      if 'verify' in args:
       assert '--verbose' in args and '--print-certs' in args and args[args.index('--min-sdk-version')+1]=='34' and args[args.index('--max-sdk-version')+1]=='34'
-      return S if is_app or mode['bad']!='signer' else S.replace(b'a'*64,b'b'*64)
+      raw=S37_RANGE if mode['sdk37'] else S
+      return raw if is_app or mode['bad']!='signer' else raw.replace(b'a'*64,b'b'*64)
      if 'dex' in args:return b'.method public engineerNativeTapThenReadOnlyRoute()V\n.end method\n' if mode['bad']!='method' else b'.method public wrong()V\n'
      raise AssertionError('unexpected SDK operation')
     with patch.dict(os.environ,{'ANDROID_HOME':str(sdk)}),patch.object(v,'run',side_effect=fake):
      out=io.StringIO()
      with contextlib.redirect_stdout(out):v.main()
      self.assertRegex(out.getvalue(),r'APP_SHA256=[a-f0-9]{64}');self.assertRegex(out.getvalue(),r'TEST_SHA256=[a-f0-9]{64}');self.assertNotIn('a'*64,out.getvalue());self.assertIn('SIGNER_DIAG_APP:',out.getvalue());self.assertIn('SIGNER_DIAG_TEST:',out.getvalue())
-     for bad in ['internet','signer','method']:
-      mode['bad']=bad
-      with self.assertRaises(v.Refusal):v.main()
+     for sdk37 in (False,True):
+      mode['sdk37']=sdk37;mode['bad']=''
+      if sdk37:(sdk/'build-tools/37.0.0').mkdir()
+      out=io.StringIO()
+      with contextlib.redirect_stdout(out):v.main()
+      self.assertIn('APP_SHA256=',out.getvalue());self.assertNotIn('a'*64,out.getvalue())
+      for bad in ['internet','signer','method']:
+       mode['bad']=bad
+       with self.assertRaises(v.Refusal):v.main()
    finally:os.chdir(prev)
 if __name__=='__main__':unittest.main()
