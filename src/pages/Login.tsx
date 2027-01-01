@@ -387,6 +387,8 @@ function LoginPage() {
                   <button
                     key={key}
                     type="button"
+                    id={`isolated-test-account-${key}`}
+                    aria-label={acc.labelFr}
                     onClick={() => {
                       if (signInIsolatedTestAccount(key)) {
                         toast.success(`Session test isolée : ${acc.fullName}`);
@@ -396,7 +398,7 @@ function LoginPage() {
                     className="w-full text-left px-3 py-2 rounded-lg border border-emerald-600/30 bg-background hover:bg-emerald-500/15 font-bold text-xs transition flex items-center justify-between"
                   >
                     <span>{acc.labelFr}</span>
-                    <span className="text-[10px] font-mono uppercase text-emerald-700 dark:text-emerald-300">
+                    <span aria-hidden="true" className="text-[10px] font-mono uppercase text-emerald-700 dark:text-emerald-300">
                       {acc.role}
                     </span>
                   </button>
