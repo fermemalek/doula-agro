@@ -48,10 +48,12 @@ SIGNER_COUNT=re.compile(rb'Number of signers: (0|[1-9][0-9]*)[ \t]*')
 # the explicit min/max variant. A development-release range is not accepted.
 V3_PLAIN=re.compile(rb'V3\.0 Signer: certificate SHA-256 digest: ([a-fA-F0-9]{64})[ \t]*')
 V3_RANGE=re.compile(rb'V3\.0 Signer: \(minSdkVersion=([1-9][0-9]{0,9}), maxSdkVersion=([1-9][0-9]{0,9})\) certificate SHA-256 digest: ([a-fA-F0-9]{64})[ \t]*')
+# AOSP ApkSignerTool single verified V2 signer uses exactly "V2 Signer:".
+V2_PLAIN=re.compile(rb'V2 Signer: certificate SHA-256 digest: ([a-fA-F0-9]{64})[ \t]*')
 SOURCE_STAMP=re.compile(rb'Source Stamp Signer:? certificate SHA-256 digest: [a-fA-F0-9]{64}[ \t]*')
 
 def scheme_flag(lines,version):
-    prefix=f'Verified using v{version} scheme (APK Signature Scheme v{version}): '.encode()
+    prefix=b'Verified using v1 scheme (JAR signing): ' if version=='1' else f'Verified using v{version} scheme (APK Signature Scheme v{version}): '.encode()
     rows=[line for line in lines if line.startswith(f'Verified using v{version} scheme'.encode())]
     if rows==[prefix+b'true']:return 'true'
     if rows==[prefix+b'false']:return 'false'
@@ -79,27 +81,38 @@ def signer_observation(raw):
     candidates=[line for line in lines if b'certificate SHA-256 digest:' in line and not SOURCE_STAMP.fullmatch(line)]
     numbered=[m for line in candidates if (m:=NUMBERED_SIGNER.fullmatch(line))]
     ranged=[m for line in candidates if (m:=RANGE_SIGNER.fullmatch(line))]
+    v2_plain=[m for line in candidates if (m:=V2_PLAIN.fullmatch(line))]
     v3_plain=[m for line in candidates if (m:=V3_PLAIN.fullmatch(line))]
     v3_ranged=[m for line in candidates if (m:=V3_RANGE.fullmatch(line))]
     coverage=(len(v3_ranged)==1 and 1<=int(v3_ranged[0].group(1))<=API<=int(v3_ranged[0].group(2))<=2147483647)
-    other=len(candidates)-len(numbered)-len(ranged)-len(v3_plain)-len(v3_ranged)
+    other=len(candidates)-len(numbered)-len(ranged)-len(v3_plain)-len(v3_ranged)-len(v2_plain)
     unique_numbered=(len(numbered)==1 and numbered[0].group(1)==b'1')
-    v3,v31,v32=(scheme_flag(lines,v) for v in ('3','3.1','3.2'))
-    return verified,count_bucket(len(count_lines)),declared,numbered,ranged,other,unique_numbered,v3_plain,v3_ranged,coverage,v3,v31,v32
+    v1,v2,v3,v31,v32=(scheme_flag(lines,v) for v in ('1','2','3','3.1','3.2'))
+    return verified,count_bucket(len(count_lines)),declared,numbered,ranged,other,unique_numbered,v3_plain,v3_ranged,coverage,v3,v31,v32,v2_plain,v1,v2
 
 
 def report_signer_observation(label,raw):
     require(label in ('APP','TEST'),'invalid signer diagnostic label')
-    verified,count_rows,declared,numbered,ranged,other,unique_numbered,v3_plain,v3_ranged,coverage,v3,v31,v32=signer_observation(raw)
+    verified,count_rows,declared,numbered,ranged,other,unique_numbered,v3_plain,v3_ranged,coverage,v3,v31,v32,v2_plain,v1,v2=signer_observation(raw)
     # Closed alphabet only: booleans, 0/1/multiple/unknown, known branch labels.
-    print(f'SIGNER_DIAG_{label}: verified_banner={str(verified).lower()} count_rows={count_rows} declared_signers={declared} numbered_digest_rows={count_bucket(len(numbered))} range_digest_rows={count_bucket(len(ranged))} other_digest_rows={count_bucket(other)} numbered_index_one={str(unique_numbered).lower()} v3_plain_rows={count_bucket(len(v3_plain))} v3_ranged_rows={count_bucket(len(v3_ranged))} v3_range_covers_api34={str(coverage).lower()} v3_verified={v3} v31_verified={v31} v32_verified={v32}')
+    print(f'SIGNER_DIAG_{label}: verified_banner={str(verified).lower()} count_rows={count_rows} declared_signers={declared} numbered_digest_rows={count_bucket(len(numbered))} range_digest_rows={count_bucket(len(ranged))} other_digest_rows={count_bucket(other)} numbered_index_one={str(unique_numbered).lower()} v3_plain_rows={count_bucket(len(v3_plain))} v3_ranged_rows={count_bucket(len(v3_ranged))} v3_range_covers_api34={str(coverage).lower()} v3_verified={v3} v31_verified={v31} v32_verified={v32} v2_plain_rows={count_bucket(len(v2_plain))} v2_verified={v2} v1_verified={v1}')
 
 def signer(raw,build_tools=None):
-    verified,count_rows,declared,numbered,ranged,other,unique_numbered,v3_plain,v3_ranged,coverage,v3,v31,v32=signer_observation(raw)
+    verified,count_rows,declared,numbered,ranged,other,unique_numbered,v3_plain,v3_ranged,coverage,v3,v31,v32,v2_plain,v1,v2=signer_observation(raw)
     require(verified and count_rows=='1' and declared=='1' and not ranged and other==0,'single APK signer not confirmed')
     # Retain the old numbered proof. Do not mix old/new labels.
-    if build_tools!='37.0.0' and unique_numbered and not v3_plain and not v3_ranged:
+    if build_tools!='37.0.0' and unique_numbered and not v3_plain and not v3_ranged and not v2_plain:
         return numbered[0].group(2).lower()
+    # AOSP verifies V2 on API34 when no V3 or newer signing block is found.
+    # Accept only the exact SDK37 single V2 signer spelling when the actual
+    # verifier explicitly confirms V2 and no other verified scheme. A failed
+    # verify command cannot reach this parser; V1-only, rotation, ambiguity,
+    # mixed labels, and unrecognized output remain refused.
+    if v2_plain:
+        require(build_tools=='37.0.0' and not numbered and not v3_plain and not v3_ranged
+            and len(v2_plain)==1 and v2=='true' and v1=='false' and v3=='false' and v31=='false' and v32=='false',
+            'single APK signer not confirmed')
+        return v2_plain[0].group(1).lower()
     # Accept this new spelling only for the observed, documented SDK37.0.0.
     # The verified API=34 command, exact v3 scheme evidence and one signer
     # digest together identify a single certificate; no rotation/hybrid/scheme
