@@ -19,6 +19,7 @@ import { formatDA, formatDateFR, formatNumber } from "@/lib/format";
 import {
   useFrigoNegoceStore,
   getChargesForCampaign,
+  hasCompleteInstallationCharges,
   sumInstallationCharges,
   DEFAULT_ROOM_META,
   FRIGO_ROOM_ORDER,
@@ -45,6 +46,7 @@ interface Props {
 
 export function ChambreFroideNegoceSection({ selectedCampaign, isAr }: Props) {
   const {
+    needsRecovery,
     entries,
     chargesByCampaign,
     exits,
@@ -60,6 +62,16 @@ export function ChambreFroideNegoceSection({ selectedCampaign, isAr }: Props) {
     updateRoomStackCells,
     resetRoomGrid,
   } = useFrigoNegoceStore();
+
+  // A failed edit remains available to copy in this mounted view only. Never write it
+  // into the damaged store or a second automatic cache.
+  const [failedDraft, setFailedDraft] = useState<string|null>(null);
+  function saveOrReport(ok:boolean, draft:unknown):boolean {
+    if(ok)return true;
+    setFailedDraft(JSON.stringify(draft,null,2));
+    toast.error(isAr ? "لم يتم الحفظ. احتفظ بالمسودة قبل المغادرة." : "Enregistrement non confirmé. Conservez le brouillon avant de quitter.");
+    return false;
+  }
 
   const [selectedRoomCode, setSelectedRoomCode] = useState<FrigoRoomCode | null>(null);
 
@@ -78,6 +90,11 @@ export function ChambreFroideNegoceSection({ selectedCampaign, isAr }: Props) {
     () => getChargesForCampaign(chargesByCampaign, selectedCampaign),
     [chargesByCampaign, selectedCampaign],
   );
+
+  const chargesComplete = hasCompleteInstallationCharges(chargesByCampaign, selectedCampaign,
+    [...campaignEntries.map(e=>e.campaign),...campaignExits.map(e=>e.campaign)]);
+  const incompleteCostLabel = isAr ? "تكاليف غير مكتملة" : "Charges non renseignées / incomplètes";
+  const costDisplay = (v:number|null, decimals=0) => v === null ? incompleteCostLabel : formatDA(v,decimals);
 
   // Calculs consolidés par chambre & globaux
   const stats = useMemo(() => {
@@ -118,14 +135,14 @@ export function ChambreFroideNegoceSection({ selectedCampaign, isAr }: Props) {
     const prixMoyenSansChargesKg = totalPoidsNetKg > 0 ? coutAchatSansChargesDA / totalPoidsNetKg : 0;
 
     const totalChargesDA = sumInstallationCharges(charges);
-    const coutRevientTotalDA = coutAchatSansChargesDA + totalChargesDA;
-    const seuilRentabiliteKg = totalPoidsNetKg > 0 ? coutRevientTotalDA / totalPoidsNetKg : 0;
-    const chargesParKg = totalPoidsNetKg > 0 ? totalChargesDA / totalPoidsNetKg : 0;
+    const coutRevientTotalDA = chargesComplete ? coutAchatSansChargesDA + totalChargesDA : null;
+    const seuilRentabiliteKg = coutRevientTotalDA !== null && totalPoidsNetKg > 0 ? coutRevientTotalDA / totalPoidsNetKg : null;
+    const chargesParKg = chargesComplete && totalPoidsNetKg > 0 ? totalChargesDA / totalPoidsNetKg : null;
 
     const totalVentesNettesDA = campaignExits.reduce((s, x) => s + x.montantNetDA, 0);
-    const coutRevientSortisDA = totalPoidsSortiKg * seuilRentabiliteKg;
-    const margeNetteReelleDA = totalVentesNettesDA - coutRevientSortisDA;
-    const margeParKgSorti = totalPoidsSortiKg > 0 ? margeNetteReelleDA / totalPoidsSortiKg : 0;
+    const coutRevientSortisDA = seuilRentabiliteKg === null ? null : totalPoidsSortiKg * seuilRentabiliteKg;
+    const margeNetteReelleDA = coutRevientSortisDA === null ? null : totalVentesNettesDA - coutRevientSortisDA;
+    const margeParKgSorti = margeNetteReelleDA !== null && totalPoidsSortiKg > 0 ? margeNetteReelleDA / totalPoidsSortiKg : null;
 
     // Détail par chambre du plan architectural (G1..G5 + CH-01)
     const roomsByCode = {} as Record<FrigoRoomCode, RoomSummary>;
@@ -180,7 +197,7 @@ export function ChambreFroideNegoceSection({ selectedCampaign, isAr }: Props) {
       margeNetteReelleDA,
       margeParKgSorti,
     };
-  }, [campaignEntries, campaignExits, charges, roomMeta]);
+  }, [campaignEntries, campaignExits, charges, chargesComplete, roomMeta]);
 
   // Formulaire Ajout / Modification Achat Fournisseur
   const [entryFormOpen, setEntryFormOpen] = useState(false);
@@ -275,10 +292,10 @@ export function ChambreFroideNegoceSection({ selectedCampaign, isAr }: Props) {
       notes: ef.notes.trim() || undefined,
     };
     if (editingEntryId) {
-      updateEntry(editingEntryId, payload);
+      if(!saveOrReport(updateEntry(editingEntryId, payload),{action:"updateEntry",id:editingEntryId,draft:ef}))return;
       toast.success(isAr ? "تم تحديث الدفعة بنجاح" : "Lot chambre froide mis à jour.");
     } else {
-      addEntry(payload);
+      if(!saveOrReport(addEntry(payload),{action:"addEntry",campaign:effectiveCampaign,draft:ef}))return;
       toast.success(isAr ? "تمت إضافة الدفعة إلى غرفة التبريد" : "Achat ajouté à la chambre froide.");
     }
     setEntryFormOpen(false);
@@ -313,7 +330,7 @@ export function ChambreFroideNegoceSection({ selectedCampaign, isAr }: Props) {
 
   const previewExitBrut = parseNum(xf.poidsSortiKg) * parseNum(xf.prixVenteKg);
   const previewExitNet = Math.max(0, previewExitBrut - parseNum(xf.deductionsDA));
-  const previewExitMargin = previewExitNet - parseNum(xf.poidsSortiKg) * stats.seuilRentabiliteKg;
+  const previewExitMargin = stats.seuilRentabiliteKg === null ? null : previewExitNet - parseNum(xf.poidsSortiKg) * stats.seuilRentabiliteKg;
 
   function handleSaveExit() {
     const kg = parseNum(xf.poidsSortiKg);
@@ -326,7 +343,7 @@ export function ChambreFroideNegoceSection({ selectedCampaign, isAr }: Props) {
     const brut = Number((kg * prix).toFixed(2));
     const ded = parseNum(xf.deductionsDA);
     const net = Number(Math.max(0, brut - ded).toFixed(2));
-    addExit({
+    const saved = addExit({
       campaign: effectiveCampaign,
       date: xf.date || new Date().toISOString().slice(0, 10),
       chambre: roomCodeToChambre(xf.roomCode),
@@ -345,6 +362,7 @@ export function ChambreFroideNegoceSection({ selectedCampaign, isAr }: Props) {
       paymentStatus: xf.paymentStatus,
       notes: xf.notes.trim() || undefined,
     });
+    if(!saveOrReport(saved,{action:"addExit",campaign:effectiveCampaign,draft:xf}))return;
     setExitFormOpen(false);
     setXf({
       date: new Date().toISOString().slice(0, 10),
@@ -459,7 +477,7 @@ export function ChambreFroideNegoceSection({ selectedCampaign, isAr }: Props) {
                       </button>
                       <button
                         type="button"
-                        onClick={() => removeEntry(e.id)}
+                        onClick={() => saveOrReport(removeEntry(e.id),{action:"removeEntry",id:e.id})}
                         className="p-1 rounded text-muted-foreground hover:text-destructive cursor-pointer"
                         title={isAr ? "حذف" : "Supprimer"}
                       >
@@ -497,8 +515,26 @@ export function ChambreFroideNegoceSection({ selectedCampaign, isAr }: Props) {
     </div>
   );
 
+  const pendingDraft = failedDraft && (
+    <div>
+      <label htmlFor="frigo-unsaved-draft">{isAr ? "مسودة غير محفوظة — انسخها قبل مغادرة الصفحة" : "Brouillon non enregistré — copiez-le avant de quitter cette page"}</label>
+      <textarea id="frigo-unsaved-draft" className="w-full border rounded p-2" readOnly value={failedDraft} rows={6} />
+    </div>
+  );
+
+  if (needsRecovery) return (
+    <section role="alert" className="rounded-xl border border-amber-500 bg-amber-500/10 p-4">
+      <h2 className="font-black">{isAr ? "بيانات غرف التبريد تحتاج إلى استرجاع" : "Données chambre froide à récupérer"}</h2>
+      <p>{isAr
+        ? "تعذر تأكيد البيانات المحلية. المخزون والتكاليف غير مؤكدة. تم إيقاف التعديلات لحماية البيانات الأصلية."
+        : "Les données locales ne sont pas vérifiables. Stock et coûts non qualifiés. Toute modification est bloquée pour protéger les données originales."}</p>
+      {pendingDraft}
+    </section>
+  );
+
   return (
     <section className="space-y-4">
+      {failedDraft && <div role="alert">{pendingDraft}</div>}
       {/* En-tête Chambre Froide & Actions */}
       <div className="flex flex-wrap items-start justify-between gap-3 rounded-2xl border-2 border-sky-500/30 bg-sky-500/[0.04] p-4">
         <div>
@@ -583,10 +619,10 @@ export function ChambreFroideNegoceSection({ selectedCampaign, isAr }: Props) {
             <span>{isAr ? "التكلفة الإجمالية (عتبة الربحية)" : "Coût de revient total (seuil)"}</span>
           </span>
           <p dir="ltr" className="text-lg font-black text-amber-800 dark:text-amber-300">
-            {formatDA(stats.coutRevientTotalDA, 0)}
+            {costDisplay(stats.coutRevientTotalDA)}
           </p>
           <p dir="ltr" className="text-[11px] font-black text-amber-900 dark:text-amber-200">
-            {isAr ? "الحد الأدنى للبيع :" : "Seuil min :"} {formatDA(stats.seuilRentabiliteKg, 2)}/kg
+            {isAr ? "الحد الأدنى للبيع :" : "Seuil min :"} {stats.seuilRentabiliteKg === null ? incompleteCostLabel : `${formatDA(stats.seuilRentabiliteKg, 2)}/kg`}
           </p>
         </div>
 
@@ -598,15 +634,15 @@ export function ChambreFroideNegoceSection({ selectedCampaign, isAr }: Props) {
           <p
             dir="ltr"
             className={`text-lg font-black ${
-              stats.margeNetteReelleDA >= 0 ? "text-emerald-700 dark:text-emerald-300" : "text-destructive"
+              stats.margeNetteReelleDA === null ? "text-muted-foreground" : stats.margeNetteReelleDA >= 0 ? "text-emerald-700 dark:text-emerald-300" : "text-destructive"
             }`}
           >
-            {stats.margeNetteReelleDA >= 0 ? "+" : ""}
-            {formatDA(stats.margeNetteReelleDA, 0)}
+            {stats.margeNetteReelleDA !== null && stats.margeNetteReelleDA >= 0 ? "+" : ""}
+            {costDisplay(stats.margeNetteReelleDA)}
           </p>
           <p dir="ltr" className="text-[11px] font-bold text-emerald-800/80 dark:text-emerald-200/80">
             {formatNumber(stats.totalPoidsSortiKg, 0)} kg {isAr ? "مباعة" : "vendus"} ·{" "}
-            {stats.totalPoidsSortiKg > 0 ? `${formatDA(stats.margeParKgSorti, 2)}/kg` : "0 DA/kg"}
+            {stats.margeParKgSorti !== null ? `${formatDA(stats.margeParKgSorti, 2)}/kg` : "—"}
           </p>
         </div>
       </div>
@@ -908,15 +944,15 @@ export function ChambreFroideNegoceSection({ selectedCampaign, isAr }: Props) {
               </span>
               <span>
                 {isAr ? "عتبة التكلفة :" : "Seuil :"}{" "}
-                <strong dir="ltr">{formatDA(stats.seuilRentabiliteKg, 2)}/kg</strong>
+                <strong dir="ltr">{stats.seuilRentabiliteKg === null ? incompleteCostLabel : `${formatDA(stats.seuilRentabiliteKg, 2)}/kg`}</strong>
               </span>
               <span
-                className={`font-black ${previewExitMargin >= 0 ? "text-emerald-700 dark:text-emerald-300" : "text-destructive"}`}
+                className={`font-black ${previewExitMargin === null ? "text-muted-foreground" : previewExitMargin >= 0 ? "text-emerald-700 dark:text-emerald-300" : "text-destructive"}`}
               >
                 {isAr ? "الهامش المتوقع :" : "Marge nette estimée :"}{" "}
                 <span dir="ltr">
-                  {previewExitMargin >= 0 ? "+" : ""}
-                  {formatDA(previewExitMargin, 0)}
+                  {previewExitMargin !== null && previewExitMargin >= 0 ? "+" : ""}
+                  {costDisplay(previewExitMargin)}
                 </span>
               </span>
             </div>
@@ -955,9 +991,9 @@ export function ChambreFroideNegoceSection({ selectedCampaign, isAr }: Props) {
           room={stats.roomsByCode[selectedRoomCode]}
           gridOverrides={roomGrids[selectedRoomCode] || {}}
           onClose={() => setSelectedRoomCode(null)}
-          onUpdateMeta={updateRoomMeta}
-          onUpdateStackCells={updateRoomStackCells}
-          onResetGrid={resetRoomGrid}
+          onUpdateMeta={(code,patch)=>saveOrReport(updateRoomMeta(code,patch),{action:"updateRoomMeta",code,patch})}
+          onUpdateStackCells={(code,patch)=>saveOrReport(updateRoomStackCells(code,patch),{action:"updateRoomStackCells",code,patch})}
+          onResetGrid={code=>saveOrReport(resetRoomGrid(code),{action:"resetRoomGrid",code})}
           onAddEntryForRoom={(code) => {
             setSelectedRoomCode(null);
             openNewEntry(roomCodeToChambre(code), code);
@@ -998,7 +1034,8 @@ export function ChambreFroideNegoceSection({ selectedCampaign, isAr }: Props) {
             </span>
           </h3>
           <span dir="ltr" className="text-xs font-black text-amber-800 dark:text-amber-300">
-            {formatDA(stats.totalChargesDA, 2)} (+{formatDA(stats.chargesParKg, 2)}/kg)
+            {chargesComplete ? `${formatDA(stats.totalChargesDA, 2)} (${stats.chargesParKg === null ? "—" : `+${formatDA(stats.chargesParKg, 2)}/kg`})` :
+              `${incompleteCostLabel} · ${isAr ? "مجموع مسجل" : "Sous-total saisi"} : ${formatDA(stats.totalChargesDA, 2)}`}
           </span>
         </div>
 
@@ -1041,8 +1078,13 @@ export function ChambreFroideNegoceSection({ selectedCampaign, isAr }: Props) {
                 dir="ltr"
                 inputMode="decimal"
                 disabled={selectedCampaign === "all"}
-                value={charges[field.key] || 0}
-                onChange={(e) => updateCharges(effectiveCampaign, { [field.key]: parseNum(e.target.value) })}
+                value={charges[field.key] ?? ""}
+                placeholder="—"
+                onChange={(e) => {
+                  if(selectedCampaign==="all"||e.target.value.trim()==="")return;
+                  const amount=Number(e.target.value);
+                  if(Number.isFinite(amount)&&amount>=0)saveOrReport(updateCharges(effectiveCampaign,{[field.key]:amount}),{action:"updateCharges",campaign:effectiveCampaign,field:field.key,value:e.target.value});
+                }}
                 className="w-full rounded-lg border border-input bg-background px-2 py-1 text-right text-xs font-black disabled:opacity-70"
               />
             </div>
@@ -1077,7 +1119,7 @@ export function ChambreFroideNegoceSection({ selectedCampaign, isAr }: Props) {
         ) : (
           <ul className="divide-y">
             {campaignExits.map((x) => {
-              const margin = x.montantNetDA - x.poidsSortiKg * stats.seuilRentabiliteKg;
+              const margin = stats.seuilRentabiliteKg === null ? null : x.montantNetDA - x.poidsSortiKg * stats.seuilRentabiliteKg;
               return (
                 <li key={x.id} className="py-2.5 text-xs flex flex-wrap items-center justify-between gap-2">
                   <div className="space-y-0.5">
@@ -1104,15 +1146,15 @@ export function ChambreFroideNegoceSection({ selectedCampaign, isAr }: Props) {
                     <span
                       dir="ltr"
                       className={`font-black ${
-                        margin >= 0 ? "text-emerald-700 dark:text-emerald-300" : "text-destructive"
+                        margin === null ? "text-muted-foreground" : margin >= 0 ? "text-emerald-700 dark:text-emerald-300" : "text-destructive"
                       }`}
                     >
-                      {margin >= 0 ? "+" : ""}
-                      {formatDA(margin, 0)}
+                      {margin !== null && margin >= 0 ? "+" : ""}
+                      {costDisplay(margin)}
                     </span>
                     <button
                       type="button"
-                      onClick={() => removeExit(x.id)}
+                      onClick={() => saveOrReport(removeExit(x.id),{action:"removeExit",id:x.id})}
                       className="no-print p-1 rounded text-muted-foreground hover:text-destructive cursor-pointer"
                       title={isAr ? "حذف" : "Supprimer"}
                     >

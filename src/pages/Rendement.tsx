@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { Navigate } from "react-router-dom";
 import { useDisplayRole } from "@/lib/display-role";
 import {
@@ -20,7 +20,7 @@ import {
   Save,
 } from "lucide-react";
 import { toast } from "sonner";
-import { useAllModuleRecords, useModuleActions } from "@/lib/modules-store";
+import { useAllModuleRecords } from "@/lib/modules-store";
 import { useParcels } from "@/lib/parcel-store";
 import { useSuppliers } from "@/lib/suppliers-store";
 import { useProducts } from "@/lib/products-store";
@@ -37,12 +37,6 @@ import { computeBordereauTotals } from "@/components/modules/BordereauPrintModal
 import type { FreshFruitHarvestRecord } from "@/components/modules/RecolteFruitsFrais";
 import { recordedHarvestKg, recordedRemainingFrigoKg, hasReconciledInitialAllocation,
   completeWeightSum, isFreshFruitV2, isCrateUnit, recordedNonnegative } from "@/lib/fresh-fruit-weight";
-import {
-  seedBordereau36387IfNeeded,
-  seedBordereau001_2026IfNeeded,
-  seedBordereau002_2026IfNeeded,
-  seedBordereau2026_03IfNeeded,
-} from "@/lib/recolte-seed";
 import { ChambreFroideNegoceSection } from "@/components/rendement/ChambreFroideNegoceSection";
 
 type SpeciesBlockId = "pommier" | "nectarine" | "olivier";
@@ -197,7 +191,6 @@ function RendementContent() {
   const { lang } = useTranslation();
   const isAr = lang === "ar";
   const parcels = useParcels();
-  const { add } = useModuleActions();
   const suppliers = useSuppliers();
   const catalogProducts = useProducts();
 
@@ -208,15 +201,6 @@ function RendementContent() {
   const allPhyto = useAllModuleRecords<any>("phytosanitaire");
   const allTaille = useAllModuleRecords<any>("taille");
   const allAmend = useAllModuleRecords<any>("amendement");
-
-  // S'assurer que les 4 bordereaux réels Pommier sont initialisés (idempotent, une seule fois)
-  useEffect(() => {
-    const pommier1Recs = allRecoltes.filter((r) => r.parcelId === "pommier1") as FreshFruitHarvestRecord[];
-    seedBordereau36387IfNeeded(pommier1Recs, add);
-    seedBordereau001_2026IfNeeded(pommier1Recs, add);
-    seedBordereau002_2026IfNeeded(pommier1Recs, add);
-    seedBordereau2026_03IfNeeded(pommier1Recs, add);
-  }, [allRecoltes, add]);
 
   // Onglet actif (Bilan Verger vs Chambre Froide & Négoce)
   const [activeTab, setActiveTab] = useState<"verger" | "frigo">("verger");

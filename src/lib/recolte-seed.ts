@@ -1,3 +1,4 @@
+// Historical reference builders only. No runtime import, local marker writes or insert-on-read.
 import type { FreshFruitHarvestRecord } from "@/components/modules/RecolteFruitsFrais";
 import type { MandataireBordereau } from "@/components/modules/BordereauEditorCard";
 
@@ -79,37 +80,6 @@ export function buildBordereau36387Record(): Omit<FreshFruitHarvestRecord, "id" 
   };
 }
 
-/**
- * Initialise de manière idempotente le bordereau réel N° 36387 sur Pommier 1 (& 2).
- * Ne ré-injecte jamais s'il a déjà été créé ou supprimé manuellement (flag `doula_seed_bordereau_36387`).
- */
-export function seedBordereau36387IfNeeded(
-  existingPommier1Records: FreshFruitHarvestRecord[],
-  addRecord: (parcelId: string, mod: "recolte", payload: Omit<FreshFruitHarvestRecord, "id" | "createdAt">) => void,
-): boolean {
-  try {
-    if (localStorage.getItem(SEED_FLAG_BORDEREAU_36387) === "1") {
-      return false;
-    }
-  } catch {
-    // ignore storage errors
-  }
-
-  const alreadyExists = existingPommier1Records.some((r) =>
-    (r.bordereaux || []).some((b) => String(b.numeroBordereau || "").trim() === "36387"),
-  );
-
-  try {
-    localStorage.setItem(SEED_FLAG_BORDEREAU_36387, "1");
-  } catch {
-    // ignore storage errors
-  }
-
-  if (alreadyExists) return false;
-
-  addRecord("pommier1", "recolte", buildBordereau36387Record());
-  return true;
-}
 
 export function buildBordereau002_2026Record(): Omit<FreshFruitHarvestRecord, "id" | "createdAt"> {
   const lines = [
@@ -185,37 +155,6 @@ export function buildBordereau002_2026Record(): Omit<FreshFruitHarvestRecord, "i
   };
 }
 
-/**
- * Initialise de manière idempotente le bon réel N° 002/2026 du 24/09/2026 sur Pommier 1 (& 2).
- * Protégé par le flag unique `doula_seed_bordereau_002_2026`.
- */
-export function seedBordereau002_2026IfNeeded(
-  existingPommier1Records: FreshFruitHarvestRecord[],
-  addRecord: (parcelId: string, mod: "recolte", payload: Omit<FreshFruitHarvestRecord, "id" | "createdAt">) => void,
-): boolean {
-  try {
-    if (localStorage.getItem(SEED_FLAG_BORDEREAU_002_2026) === "1") {
-      return false;
-    }
-  } catch {
-    // ignore storage errors
-  }
-
-  const alreadyExists = existingPommier1Records.some((r) =>
-    (r.bordereaux || []).some((b) => String(b.numeroBordereau || "").trim() === "002/2026"),
-  );
-
-  try {
-    localStorage.setItem(SEED_FLAG_BORDEREAU_002_2026, "1");
-  } catch {
-    // ignore storage errors
-  }
-
-  if (alreadyExists) return false;
-
-  addRecord("pommier1", "recolte", buildBordereau002_2026Record());
-  return true;
-}
 
 export function buildBordereau2026_03Record(): Omit<FreshFruitHarvestRecord, "id" | "createdAt"> {
   const lines = [
@@ -298,37 +237,6 @@ export function buildBordereau2026_03Record(): Omit<FreshFruitHarvestRecord, "id
   };
 }
 
-/**
- * Initialise de manière idempotente la facture réelle N° 2026-03 du 30/09/2026 sur Pommier 1 (& 2).
- * Protégé par le flag unique `doula_seed_bordereau_2026_03`.
- */
-export function seedBordereau2026_03IfNeeded(
-  existingPommier1Records: FreshFruitHarvestRecord[],
-  addRecord: (parcelId: string, mod: "recolte", payload: Omit<FreshFruitHarvestRecord, "id" | "createdAt">) => void,
-): boolean {
-  try {
-    if (localStorage.getItem(SEED_FLAG_BORDEREAU_2026_03) === "1") {
-      return false;
-    }
-  } catch {
-    // ignore storage errors
-  }
-
-  const alreadyExists = existingPommier1Records.some((r) =>
-    (r.bordereaux || []).some((b) => String(b.numeroBordereau || "").trim() === "2026-03"),
-  );
-
-  try {
-    localStorage.setItem(SEED_FLAG_BORDEREAU_2026_03, "1");
-  } catch {
-    // ignore storage errors
-  }
-
-  if (alreadyExists) return false;
-
-  addRecord("pommier1", "recolte", buildBordereau2026_03Record());
-  return true;
-}
 
 export function buildBordereau001_2026Record(): Omit<FreshFruitHarvestRecord, "id" | "createdAt"> {
   const lines = [
@@ -401,34 +309,3 @@ export function buildBordereau001_2026Record(): Omit<FreshFruitHarvestRecord, "i
   };
 }
 
-/**
- * Initialise de manière idempotente le bon réel N° 001/2026 du 19/09/2026 sur Pommier 1 (& 2).
- * Protégé par le flag unique `doula_seed_bordereau_001_2026`.
- */
-export function seedBordereau001_2026IfNeeded(
-  existingPommier1Records: FreshFruitHarvestRecord[],
-  addRecord: (parcelId: string, mod: "recolte", payload: Omit<FreshFruitHarvestRecord, "id" | "createdAt">) => void,
-): boolean {
-  try {
-    if (localStorage.getItem(SEED_FLAG_BORDEREAU_001_2026) === "1") {
-      return false;
-    }
-  } catch {
-    // ignore storage errors
-  }
-
-  const alreadyExists = existingPommier1Records.some((r) =>
-    (r.bordereaux || []).some((b) => String(b.numeroBordereau || "").trim() === "001/2026"),
-  );
-
-  try {
-    localStorage.setItem(SEED_FLAG_BORDEREAU_001_2026, "1");
-  } catch {
-    // ignore storage errors
-  }
-
-  if (alreadyExists) return false;
-
-  addRecord("pommier1", "recolte", buildBordereau001_2026Record());
-  return true;
-}

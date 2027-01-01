@@ -43,12 +43,6 @@ import {
   createEmptySaleLine,
   type MandataireBordereau,
 } from "./BordereauEditorCard";
-import {
-  seedBordereau36387IfNeeded,
-  seedBordereau002_2026IfNeeded,
-  seedBordereau2026_03IfNeeded,
-  seedBordereau001_2026IfNeeded,
-} from "@/lib/recolte-seed";
 
 export type FruitDestination = "mandataire" | "frigo" | "direct" | "mixte";
 export type PaymentStatus = "paye" | "en_attente" | "partiel";
@@ -413,16 +407,6 @@ export function RecolteFruitsFrais({
   const { add, update, remove } = useModuleActions();
   const [editingHarvestId, setEditingHarvestId] = useState<string | null>(null);
   const [editingOwnerParcelId, setEditingOwnerParcelId] = useState<string>(parcelId);
-
-  // Seeds idempotents des bordereaux réels (Pommier 1 & 2) — exécutés une seule fois chacun
-  useEffect(() => {
-    if (parcelId === "pommier1" || parcelId === "pommier2") {
-      seedBordereau36387IfNeeded(pommier1Records, add);
-      seedBordereau002_2026IfNeeded(pommier1Records, add);
-      seedBordereau2026_03IfNeeded(pommier1Records, add);
-      seedBordereau001_2026IfNeeded(pommier1Records, add);
-    }
-  }, [parcelId, pommier1Records, add]);
 
   // Sur Pommier 2, afficher aussi les récoltes partagées Pommier 1 & 2 sans doublon
   const records = useMemo(() => {

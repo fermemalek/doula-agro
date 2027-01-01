@@ -343,7 +343,7 @@ export interface FrigoSaleExit {
 
 export interface FrigoNegoceState {
   entries: FrigoPurchaseEntry[];
-  chargesByCampaign: Record<string, FrigoInstallationCharges>;
+  chargesByCampaign: Record<string, Partial<FrigoInstallationCharges>>;
   exits: FrigoSaleExit[];
   roomMeta?: Partial<Record<FrigoRoomCode, FrigoRoomMeta>>;
   roomGrids?: Partial<Record<FrigoRoomCode, FrigoRoomGridOverrides>>;
@@ -447,85 +447,122 @@ function notify() {
   listeners.forEach((fn) => fn());
 }
 
-function persist() {
-  if (typeof window === "undefined") return;
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-  } catch {
-    // ignore quota errors
-  }
+const CHARGE_KEYS = Object.keys(EMPTY_CHARGES) as (keyof FrigoInstallationCharges)[];
+const validCharge = (v:unknown):v is number => typeof v==="number" && Number.isFinite(v) && v>=0;
+const objectRecord = (v:unknown):v is Record<string, unknown> =>
+  v !== null && typeof v === "object" && !Array.isArray(v);
+const stringFields = (r:Record<string,unknown>, keys:string[]) =>
+  keys.every(k=>typeof r[k]==="string");
+const numberFields = (r:Record<string,unknown>, keys:string[]) =>
+  keys.every(k=>typeof r[k]==="number" && Number.isFinite(r[k]));
+const validPlace = (r:Record<string,unknown>) =>
+  (r.chambre==="grande"||r.chambre==="petite") &&
+  (r.roomCode===undefined || (typeof r.roomCode==="string" && Object.hasOwn(FRIGO_ROOM_SPECS,r.roomCode)));
+const optionalStringFields = (r:Record<string,unknown>, keys:string[]) =>
+  keys.every(k=>r[k]===undefined||typeof r[k]==="string");
+const validEntry = (r:unknown) => objectRecord(r) && validPlace(r) &&
+  stringFields(r,["id","campaign","date","fermierFournisseur"]) &&
+  optionalStringFields(r,["notes"]) &&
+  numberFields(r,["nbCajous","poidsNetKg","poidsNetArrondiKg","prixAchatKg","totalPayementDA"]);
+const validExit = (r:unknown) => objectRecord(r) && validPlace(r) &&
+  stringFields(r,["id","campaign","date","clientOuMandataire"]) &&
+  optionalStringFields(r,["notes","numeroBordereau"]) &&
+  (r.destination==="mandataire"||r.destination==="direct") &&
+  (r.paymentStatus==="paye"||r.paymentStatus==="en_attente") &&
+  numberFields(r,["nbCajousSortis","poidsSortiKg","prixVenteKg","montantBrutDA","deductionsDA","montantNetDA"]);
+const validMeta = (v:unknown) => objectRecord(v) &&
+  ["temperatureC","humidityPct"].every(k=>v[k]===undefined||
+    (typeof v[k]==="number" && Number.isFinite(v[k])));
+const validGrid = (v:unknown) => objectRecord(v) && Object.values(v).every(c=>
+  objectRecord(c) && numberFields(c,["height"]) &&
+  ["rouge","jaune","vert","rouge_fonce","bordeaux"].includes(String(c.color)) &&
+  optionalStringFields(c,["variety","farmer"]));
+function validState(v:unknown):v is FrigoNegoceState {
+  if(!objectRecord(v) || !Array.isArray(v.entries) || !v.entries.every(validEntry) ||
+    !Array.isArray(v.exits) || !v.exits.every(validExit) || !objectRecord(v.chargesByCampaign)) return false;
+  if(!Object.values(v.chargesByCampaign).every(c=>objectRecord(c) &&
+    CHARGE_KEYS.every(k=>c[k]===undefined||validCharge(c[k]))))return false;
+  // Older snapshots may omit the optional room sections; retain all unknown fields.
+  return (v.roomMeta===undefined||(objectRecord(v.roomMeta)&&Object.values(v.roomMeta).every(validMeta))) &&
+    (v.roomGrids===undefined||(objectRecord(v.roomGrids)&&Object.values(v.roomGrids).every(validGrid)));
+}
+let needsRecovery=false;
+let lastRaw:string|null=null;
+function markRecovery(){
+  needsRecovery=true;
   notify();
 }
+function persist(next:FrigoNegoceState):boolean {
+  if(needsRecovery || typeof window==="undefined")return false;
+  try {
+    // A change by another writer must not be overwritten by a stale snapshot.
+    if(localStorage.getItem(STORAGE_KEY)!==lastRaw || !validState(next)){
+      markRecovery();
+      return false;
+    }
+    const raw=JSON.stringify(next);
+    localStorage.setItem(STORAGE_KEY,raw);
+    lastRaw=raw;
+    state=next;
+    notify();
+    return true;
+  } catch {
+    // Keep the original storage and block further writes pending recovery.
+    markRecovery();
+    return false;
+  }
+}
 
-function loadAndSeed() {
+function loadPersistedState() {
   if (typeof window === "undefined") return;
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      state = {
-        entries: Array.isArray(parsed?.entries) ? parsed.entries : [],
-        chargesByCampaign:
-          parsed?.chargesByCampaign && typeof parsed.chargesByCampaign === "object"
-            ? parsed.chargesByCampaign
-            : {},
-        exits: Array.isArray(parsed?.exits) ? parsed.exits : [],
-        roomMeta: parsed?.roomMeta && typeof parsed.roomMeta === "object" ? parsed.roomMeta : {},
-        roomGrids: parsed?.roomGrids && typeof parsed.roomGrids === "object" ? parsed.roomGrids : {},
-      };
+    lastRaw=raw;
+    if(raw===null)return;
+    const parsed:unknown=JSON.parse(raw);
+    if(!validState(parsed)){
+      needsRecovery=true;
+      return;
     }
+    // No normalization or pruning. Preserve unknown valid fields on later explicit edits.
+    state=parsed;
   } catch {
-    state = { entries: [], chargesByCampaign: {}, exits: [], roomMeta: {}, roomGrids: {} };
-  }
-
-  // Seed idempotent identifié par `doula_seed_frigo_achats_2026`
-  let alreadySeeded = false;
-  try {
-    alreadySeeded = localStorage.getItem(SEED_FLAG_FRIGO_ACHATS_2026) === "1";
-  } catch {
-    alreadySeeded = false;
-  }
-
-  if (!alreadySeeded) {
-    const existingIds = new Set(state.entries.map((e) => e.id));
-    for (const item of SEED_ENTRIES_2026) {
-      if (!existingIds.has(item.id)) {
-        state.entries.push(item);
-      }
-    }
-    if (!state.chargesByCampaign["2026"]) {
-      state.chargesByCampaign["2026"] = { ...DEFAULT_CHARGES_2026 };
-    }
-    try {
-      localStorage.setItem(SEED_FLAG_FRIGO_ACHATS_2026, "1");
-    } catch {
-      // ignore
-    }
-    persist();
+    needsRecovery=true;
   }
 }
 
-loadAndSeed();
+loadPersistedState();
 
 export function getChargesForCampaign(
-  chargesByCampaign: Record<string, FrigoInstallationCharges>,
+  chargesByCampaign: Record<string, Partial<FrigoInstallationCharges>>,
   campaign: string,
-): FrigoInstallationCharges {
+): Partial<FrigoInstallationCharges> {
   if (campaign === "all") {
-    const sum: FrigoInstallationCharges = { ...EMPTY_CHARGES };
+    const sum: Partial<FrigoInstallationCharges> = {};
     for (const c of Object.values(chargesByCampaign)) {
-      sum.cajousDA += c.cajousDA || 0;
-      sum.mainOeuvreTracteurEmballageDA += c.mainOeuvreTracteurEmballageDA || 0;
-      sum.transportFermeDA += c.transportFermeDA || 0;
-      sum.autresDA += c.autresDA || 0;
-      sum.fraisFrigoElectriciteGardiennageDA += c.fraisFrigoElectriciteGardiennageDA || 0;
+      for(const key of CHARGE_KEYS){
+        const v=c?.[key];
+        if(validCharge(v))sum[key]=(sum[key]??0)+v;
+      }
     }
     return sum;
   }
-  return chargesByCampaign[campaign] || (campaign === "2026" ? { ...DEFAULT_CHARGES_2026 } : { ...EMPTY_CHARGES });
+  // Only actually recorded fields, no 2026 fallback and no synthetic zero.
+  const stored=chargesByCampaign[campaign];
+  if(!stored)return {};
+  return Object.fromEntries(CHARGE_KEYS.filter(k=>validCharge(stored[k])).map(k=>[k,stored[k]]));
 }
 
-export function sumInstallationCharges(c: FrigoInstallationCharges): number {
+export function hasCompleteInstallationCharges(
+  chargesByCampaign: Record<string, Partial<FrigoInstallationCharges>>,
+  campaign: string,
+  observedCampaigns: string[],
+): boolean {
+  const years = campaign === "all" ? [...new Set([...Object.keys(chargesByCampaign), ...observedCampaigns])] : [campaign];
+  return years.length>0 && years.every(y=>CHARGE_KEYS.every(k=>validCharge(chargesByCampaign[y]?.[k])));
+}
+
+export function sumInstallationCharges(c: Partial<FrigoInstallationCharges>): number {
   return (
     (c.cajousDA || 0) +
     (c.mainOeuvreTracteurEmballageDA || 0) +
@@ -547,98 +584,101 @@ export function useFrigoNegoceStore() {
   }, []);
 
   const addEntry = useCallback((entry: Omit<FrigoPurchaseEntry, "id">) => {
+    if(needsRecovery)return false;
     const item: FrigoPurchaseEntry = {
       ...entry,
       id: `frigo_entry_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
     };
-    state = { ...state, entries: [...state.entries, item] };
-    persist();
+    return persist({ ...state, entries: [...state.entries, item] });
   }, []);
 
   const updateEntry = useCallback((id: string, patch: Partial<FrigoPurchaseEntry>) => {
-    state = {
+    if(needsRecovery||!state.entries.some(e=>e.id===id))return false;
+    return persist({
       ...state,
       entries: state.entries.map((e) => (e.id === id ? { ...e, ...patch, id } : e)),
-    };
-    persist();
+    });
   }, []);
 
   const removeEntry = useCallback((id: string) => {
-    state = {
+    if(needsRecovery||!state.entries.some(e=>e.id===id))return false;
+    return persist({
       ...state,
       entries: state.entries.filter((e) => e.id !== id),
-    };
-    persist();
+    });
   }, []);
 
   const updateCharges = useCallback((campaign: string, patch: Partial<FrigoInstallationCharges>) => {
-    const key = campaign === "all" ? "2026" : campaign;
-    const current = state.chargesByCampaign[key] || (key === "2026" ? { ...DEFAULT_CHARGES_2026 } : { ...EMPTY_CHARGES });
-    state = {
+    if(needsRecovery||campaign==="all")return false;
+    const key=campaign;
+    const amounts = Object.fromEntries(CHARGE_KEYS.filter(k=>validCharge(patch[k])).map(k=>[k,patch[k]]));
+    if(Object.keys(amounts).length===0)return false;
+    const current=state.chargesByCampaign[key]||{};
+    return persist({
       ...state,
       chargesByCampaign: {
         ...state.chargesByCampaign,
-        [key]: { ...current, ...patch },
+        [key]: { ...current, ...amounts },
       },
-    };
-    persist();
+    });
   }, []);
 
   const addExit = useCallback((exit: Omit<FrigoSaleExit, "id">) => {
+    if(needsRecovery)return false;
     const item: FrigoSaleExit = {
       ...exit,
       id: `frigo_exit_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
     };
-    state = { ...state, exits: [item, ...state.exits] };
-    persist();
+    return persist({ ...state, exits: [item, ...state.exits] });
   }, []);
 
   const removeExit = useCallback((id: string) => {
-    state = {
+    if(needsRecovery||!state.exits.some(e=>e.id===id))return false;
+    return persist({
       ...state,
       exits: state.exits.filter((x) => x.id !== id),
-    };
-    persist();
+    });
   }, []);
 
   const updateRoomMeta = useCallback((roomCode: FrigoRoomCode, patch: Partial<FrigoRoomMeta>) => {
+    if(needsRecovery)return false;
     const current = state.roomMeta?.[roomCode] || DEFAULT_ROOM_META[roomCode];
-    state = {
+    return persist({
       ...state,
       roomMeta: {
         ...(state.roomMeta || {}),
         [roomCode]: { ...current, ...patch },
       },
-    };
-    persist();
+    });
   }, []);
 
   const updateRoomStackCells = useCallback(
     (roomCode: FrigoRoomCode, cellsPatch: Record<string, FrigoStackCell>) => {
+      if(needsRecovery)return false;
       const current = state.roomGrids?.[roomCode] || {};
-      state = {
+      return persist({
         ...state,
         roomGrids: {
           ...(state.roomGrids || {}),
-          [roomCode]: { ...current, ...cellsPatch },
+          [roomCode]: { ...current, ...Object.fromEntries(Object.entries(cellsPatch).map(([key,cell])=>[key,{...current[key],...cell}])) },
         },
-      };
-      persist();
+      });
     },
     [],
   );
 
   const resetRoomGrid = useCallback((roomCode: FrigoRoomCode) => {
+    if(needsRecovery)return false;
     const nextGrids = { ...(state.roomGrids || {}) };
     delete nextGrids[roomCode];
-    state = {
+    return persist({
       ...state,
       roomGrids: nextGrids,
-    };
-    persist();
+    });
   }, []);
 
   return {
+    needsRecovery,
     entries: state.entries,
     chargesByCampaign: state.chargesByCampaign,
     exits: state.exits,
