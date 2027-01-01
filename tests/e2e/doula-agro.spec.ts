@@ -496,22 +496,82 @@ test.describe("2. Parcours E2E complets (vrais clics utilisateur dans Chromium)"
     expect(pageErrors).toEqual([]);
   });
 
-  test("Parcours C — Récolte dédupliquée (10 253 kg) & Chambre Froide (2 740 cajous, 43 716 kg, 363,87 DA/kg)", async ({ page }) => {
-    const { pageErrors } = await setupMockSessionAndBackend(page, { lang: "fr", role: "admin" });
+  test("Parcours C — Récolte fictive mesurée dédupliquée, historique ambigu et chambre froide documentée", async ({ page }) => {
+    const { state, pageErrors } = await setupMockSessionAndBackend(page, { lang: "fr", role: "admin" });
 
+    // Fixtures explicitement fictives : pas de dependance aux bordereaux historiques
+    // que l'ancien code injecte au montage. Les deux récoltes ont une mesure nette
+    // propre, chaque identifiant représente le même lot sur deux parcelles.
+    const measuredRow = (id: string, parcel_id: string, kg: number, colis: number) => ({
+      id, parcel_id, kind: "recolte", created_at: "2026-06-01T08:00:00.000Z", total_cost: 0,
+      payload: {
+        schemaVersion: 2, recordMode: "fruits_frais", date: "2026-06-01",
+        selectedParcelIds: ["pommier1", "pommier2"], unit: "Kg",
+        qty: String(kg), totalKg: kg, totalColis: colis,
+        harvestLots: [{ id: id + "-lot", nature: "QA FICTIVE", colis: String(colis), poidsNetKg: String(kg) }],
+        frigoBlocks: [], frigoExits: [], frigoQty: "", destination: "direct",
+        directBlocks: [{ id: id + "-sale", clientName: "QA FICTIVE", paymentStatus: "paye",
+          lines: [{ id: id + "-line", nature: "QA FICTIVE", colis: String(colis), poidsNetKg: String(kg), prixUnitaire: "10" }] }],
+        bordereaux: [], price: "", mainOeuvre: "", transport: "", autres: "", notes: "QA only",
+      },
+    });
+    state.moduleRecords.push(
+      measuredRow("qa-measured-a", "pommier1", 6000, 300),
+      measuredRow("qa-measured-b", "pommier1", 4253.6, 200),
+      measuredRow("qa-measured-a", "pommier2", 6000, 300),
+      measuredRow("qa-measured-b", "pommier2", 4253.6, 200),
+    );
+    const fixtureFrigo = {
+      entries: [
+        { id: "qa-frigo-a", campaign: "2026", date: "2026-04-01", fermierFournisseur: "QA-A", chambre: "grande",
+          roomCode: "G1", nbCajous: 80, poidsNetKg: 1000, poidsNetArrondiKg: 1000, prixAchatKg: 60, totalPayementDA: 60000 },
+        { id: "qa-frigo-b", campaign: "2026", date: "2026-04-02", fermierFournisseur: "QA-B", chambre: "petite",
+          roomCode: "CH-01", nbCajous: 40, poidsNetKg: 500, poidsNetArrondiKg: 500, prixAchatKg: 80, totalPayementDA: 40000 },
+      ],
+      chargesByCampaign: { "2026": { cajousDA: 20000, mainOeuvreTracteurEmballageDA: 10000, transportFermeDA: 10000,
+        autresDA: 5000, fraisFrigoElectriciteGardiennageDA: 5000 } },
+      exits: [], roomMeta: {}, roomGrids: {},
+    };
+    await page.addInitScript(({fixtureFrigo}) => {
+      // Simulate an already initialised QA profile. These flags affect only this
+      // browser context, not the farm; explicit fixture rows provide the actual data.
+      for(const key of ["doula_seed_bordereau_36387","doula_seed_bordereau_001_2026",
+        "doula_seed_bordereau_002_2026","doula_seed_bordereau_2026_03","doula_seed_frigo_achats_2026"]){
+        if(localStorage.getItem(key)===null)localStorage.setItem(key,"1");
+      }
+      if(localStorage.getItem("doula_frigo_negoce_state_v1")===null)
+        localStorage.setItem("doula_frigo_negoce_state_v1",JSON.stringify(fixtureFrigo));
+    }, {fixtureFrigo});
+    const knownSnapshot = JSON.stringify(state.moduleRecords);
     await page.goto("/#/rendement");
 
-    // 4 bordereaux dédupliqués Pommier (jamais 20 507 kg)
-    await expect(page.getByText(/10[\s\u00a0\u202f]253/i).first()).toBeVisible();
+    // 6000 + 4253.6 = 10 253.6 kg and 500 colis, never doubled (20 507.2).
+    await expect(page.getByText(/10[\s\u00a0\u202f]253,6\s*kg/i).first()).toBeVisible();
     await expect(page.getByText(/20[\s\u00a0\u202f]507/i)).toHaveCount(0);
+    await expect(page.getByText(/10[\s\u00a0\u202f]253,6\s*kg\s*\(500 colis\)/i)).toBeVisible();
+    expect(JSON.stringify(state.moduleRecords)).toBe(knownSnapshot);
 
-    // Ouvrir l'onglet Chambre Froide & Négoce (Grande & Petite)
+    // Independent fictitious cold-room entries: 120 cajous, 1 500 kg,
+    // purchase 100 000 DA + installation charges 50 000 DA = 100.00 DA/kg.
     await page.getByRole("button", { name: /Chambre Froide & Négoce/i }).click();
+    await expect(page.getByText(/\b120\b/i).first()).toBeVisible();
+    await expect(page.getByText(/1[\s\u00a0\u202f]500/i).first()).toBeVisible();
+    await expect(page.getByText(/Seuil min\s*:\s*100,00/i)).toBeVisible();
+    expect(await page.evaluate(()=>JSON.parse(localStorage.getItem("doula_frigo_negoce_state_v1")||"null"))).toEqual(fixtureFrigo);
 
-    await expect(page.getByText(/2[\s\u00a0\u202f]740/i).first()).toBeVisible();
-    await expect(page.getByText(/43[\s\u00a0\u202f]716/i).first()).toBeVisible();
-    await expect(page.getByText(/363,87/i).first()).toBeVisible();
-
+    // Independent scenario after positive checks: unresolved crate-only history
+    // must make the apple campaign and aggregate incomplete, not add 15 kg/crate.
+    state.moduleRecords.push({
+      id:"qa-ambiguous-legacy", parcel_id:"pommier1",kind:"recolte",created_at:"2026-06-02T08:00:00.000Z",total_cost:0,
+      payload:{date:"2026-06-02",unit:"Caisses",qty:"10",avgCrateWeightKg:"15",totalKg:150,
+        frigoQty:"10",destination:"frigo",price:"",mainOeuvre:"",transport:"",autres:"",notes:"QA ambiguous only"},
+    });
+    const ambiguousSnapshot=JSON.stringify(state.moduleRecords);
+    await page.reload();
+    await expect(page.getByText(/Poids incomplet/i).first()).toBeVisible();
+    await expect(page.getByText(/10[\s\u00a0\u202f]403,6\s*kg/i)).toHaveCount(0);
+    await expect(page.getByText(/Frigo:\s*Poids incomplet/i)).toBeVisible();
+    expect(JSON.stringify(state.moduleRecords)).toBe(ambiguousSnapshot);
     expect(pageErrors).toEqual([]);
   });
 });

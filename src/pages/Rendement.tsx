@@ -35,6 +35,8 @@ import { useTranslation } from "@/lib/i18n";
 import { formatDA, formatDateFR, formatNumber } from "@/lib/format";
 import { computeBordereauTotals } from "@/components/modules/BordereauPrintModal";
 import type { FreshFruitHarvestRecord } from "@/components/modules/RecolteFruitsFrais";
+import { recordedHarvestKg, recordedRemainingFrigoKg, hasReconciledInitialAllocation,
+  completeWeightSum, isFreshFruitV2, isCrateUnit, recordedNonnegative } from "@/lib/fresh-fruit-weight";
 import {
   seedBordereau36387IfNeeded,
   seedBordereau001_2026IfNeeded,
@@ -109,20 +111,11 @@ function isDateInCampaign(dateStr: string | undefined, campaignYear: string, blo
 
 function getFreshHarvestMetrics(r: FreshFruitHarvestRecord) {
   const exits = r.frigoExits || [];
-  let storedKg = 0;
-  if (Array.isArray(r.frigoBlocks) && r.frigoBlocks.length > 0) {
-    storedKg = r.frigoBlocks.reduce(
-      (s, fb) => s + fb.lots.reduce((ls, l) => ls + parseNum(l.poidsNetKg), 0),
-      0,
-    );
-  } else if (parseNum(r.frigoQty) > 0) {
-    const cw = r.unit === "Caisses" ? Math.max(0.1, parseNum(r.avgCrateWeightKg) || 15) : 1;
-    storedKg = parseNum(r.frigoQty) * cw;
-  }
-  const exitedKg = exits.reduce((s, e) => s + (e.qty || 0), 0);
-  const remainingFrigoKg = Math.max(0, storedKg - exitedKg);
+  const remainingFrigoKg = recordedRemainingFrigoKg(r);
+  const totalKg = recordedHarvestKg(r);
 
-  if (r.schemaVersion === 2 || Array.isArray(r.bordereaux) || Array.isArray(r.directBlocks)) {
+  if (isFreshFruitV2(r)) {
+    const weightsUnqualified = totalKg === null || remainingFrigoKg === null || !hasReconciledInitialAllocation(r);
     let grossSales = 0;
     let deductions = 0;
     for (const bd of r.bordereaux || []) {
@@ -158,10 +151,6 @@ function getFreshHarvestMetrics(r: FreshFruitHarvestRecord) {
       parseNum(r.emballages) +
       parseNum(r.autres) +
       frigoCost;
-    const totalKg =
-      typeof r.totalKg === "number"
-        ? r.totalKg
-        : (r.harvestLots || []).reduce((s, l) => s + parseNum(l.poidsNetKg), 0);
     const totalColis =
       typeof r.totalColis === "number"
         ? r.totalColis
@@ -174,24 +163,25 @@ function getFreshHarvestMetrics(r: FreshFruitHarvestRecord) {
       netSales: grossSales - deductions,
       harvestCharges,
       remainingFrigoKg,
+      weightsUnqualified,
     };
   }
 
   // Legacy V1
   const rQty = parseNum(r.qty);
-  const cw = r.unit === "Caisses" ? Math.max(0.1, parseNum(r.avgCrateWeightKg) || 15) : 1;
-  const totalKg = typeof r.totalKg === "number" ? r.totalKg : rQty * cw;
+  const weightsUnqualified = totalKg === null || remainingFrigoKg === null || !hasReconciledInitialAllocation(r);
   const grossSales = (r.totalVente || 0) + exits.reduce((s, e) => s + (e.grossAmount || 0), 0);
   const deductions = (r.commissionAmount || 0) + exits.reduce((s, e) => s + (e.commissionAmount || 0), 0);
   const harvestCharges = Math.max(0, (r.totalCharges || 0) - (r.commissionAmount || 0));
   return {
     totalKg,
-    totalColis: r.unit === "Caisses" ? rQty : 0,
+    totalColis: isCrateUnit(r.unit) ? rQty : 0,
     grossSales,
     deductions,
     netSales: grossSales - deductions,
     harvestCharges,
     remainingFrigoKg,
+    weightsUnqualified,
   };
 }
 
@@ -424,11 +414,12 @@ function RendementContent() {
         return isDateInCampaign(r.date, selectedCampaign, def.id);
       });
 
-      let productionKg = 0;
+      let productionKg: number | null = 0;
       let productionColis = 0;
       let oilProducedL = 0;
       let oilRemainingCuveL = 0;
-      let frigoRemainingKg = 0;
+      let frigoRemainingKg: number | null = 0;
+      let weightsUnqualified = false;
       let grossSalesDA = 0;
       let deductionsMandataireDA = 0;
       let netSalesDA = 0;
@@ -445,7 +436,7 @@ function RendementContent() {
             const qty = parseNum(r.saleQty);
             soldOilL += r.oilFormat === "bidon_5l" ? qty * 5 : qty;
           } else if (rType === "olive_harvest") {
-            productionKg += parseNum(r.weightKg || r.qty);
+            productionKg = (productionKg ?? 0) + parseNum(r.weightKg || r.qty);
             oilProducedL += parseNum(r.netOilRecoveredL);
             harvestChargesDA += parseNum(r.totalCharges);
           }
@@ -454,13 +445,14 @@ function RendementContent() {
       } else {
         for (const r of blockHarvests) {
           const m = getFreshHarvestMetrics(r as FreshFruitHarvestRecord);
-          productionKg += m.totalKg;
+          productionKg = completeWeightSum([productionKg, m.totalKg]);
+          weightsUnqualified ||= m.weightsUnqualified;
           productionColis += m.totalColis;
           grossSalesDA += m.grossSales;
           deductionsMandataireDA += m.deductions;
           netSalesDA += m.netSales;
           harvestChargesDA += m.harvestCharges;
-          frigoRemainingKg += m.remainingFrigoKg;
+          frigoRemainingKg = completeWeightSum([frigoRemainingKg, m.remainingFrigoKg]);
         }
       }
 
@@ -504,16 +496,17 @@ function RendementContent() {
 
       const totalBlockCostDA =
         harvestChargesDA + fertCostDA + pulvCostDA + phytoCostDA + tailleCostDA + amendCostDA + manualOtherFeesDA;
-      const netBlockResultDA = costsUnqualified ? null : netSalesDA - totalBlockCostDA;
+      const resultUnqualified = costsUnqualified || weightsUnqualified;
+      const netBlockResultDA = resultUnqualified ? null : netSalesDA - totalBlockCostDA;
 
       // Rendement agronomique (UNIQUEMENT sur production propre)
-      const tonsPerHa = surfaceHa > 0 ? productionKg / 1000 / surfaceHa : 0;
-      const kgPerTree = treeCount > 0 ? productionKg / treeCount : 0;
-      const costPerUnitDA = costsUnqualified ? null : def.isOlive
+      const tonsPerHa = productionKg !== null && surfaceHa > 0 ? productionKg / 1000 / surfaceHa : null;
+      const kgPerTree = productionKg !== null && treeCount > 0 ? productionKg / treeCount : null;
+      const costPerUnitDA = resultUnqualified ? null : def.isOlive
         ? oilProducedL > 0
           ? totalBlockCostDA / oilProducedL
           : null
-        : productionKg > 0
+        : productionKg !== null && productionKg > 0
           ? totalBlockCostDA / productionKg
           : null;
 
@@ -534,7 +527,7 @@ function RendementContent() {
         fertCostDA,
         pulvCostDA,
         phytoCostDA,
-        fertCost, pulvCost, phytoCost, costsIncomplete, costsEstimated, costsUnqualified,
+        fertCost, pulvCost, phytoCost, costsIncomplete, costsEstimated, costsUnqualified, weightsUnqualified, resultUnqualified,
         tailleCostDA,
         amendCostDA,
         tailleAmendCostDA: tailleCostDA + amendCostDA,
@@ -573,15 +566,17 @@ function RendementContent() {
   }, [negoceLots, selectedCampaign]);
 
   const negoceTotals = useMemo(() => {
-    let totalBoughtKg = 0;
-    let inStockFrigoKg = 0;
+    let totalBoughtKg: number | null = 0;
+    let inStockFrigoKg: number | null = 0;
     let totalPurchaseDA = 0;
     let totalFrigoCostDA = 0;
     let totalSaleNetDA = 0;
 
     for (const n of filteredNegoce) {
-      totalBoughtKg += n.weightKg;
-      if (n.status === "en_stock") inStockFrigoKg += n.weightKg;
+      const kg = recordedNonnegative(n.weightKg);
+      const measured = kg !== null && kg > 0 ? kg : null;
+      totalBoughtKg = completeWeightSum([totalBoughtKg, measured]);
+      if (n.status === "en_stock") inStockFrigoKg = completeWeightSum([inStockFrigoKg, measured]);
       totalPurchaseDA += n.purchasePriceDA;
       totalFrigoCostDA += n.frigoCostDA;
       totalSaleNetDA += n.saleNetDA;
@@ -593,7 +588,7 @@ function RendementContent() {
 
   // ========== 4 KPI GLOBAUX FERME ==========
   const globalKpis = useMemo(() => {
-    let totalFruitKg = 0;
+    let totalFruitKg: number | null = 0;
     let totalOilL = 0;
     let totalFrigoKg = negoceTotals.inStockFrigoKg;
     let totalCuveL = 0;
@@ -607,8 +602,8 @@ function RendementContent() {
         totalOilL += b.oilProducedL;
         totalCuveL += b.oilRemainingCuveL;
       } else {
-        totalFruitKg += b.productionKg;
-        totalFrigoKg += b.frigoRemainingKg;
+        totalFruitKg = completeWeightSum([totalFruitKg, b.productionKg]);
+        totalFrigoKg = completeWeightSum([totalFrigoKg, b.frigoRemainingKg]);
       }
       totalNetSalesDA += b.netSalesDA;
       totalFarmCostDA += b.totalBlockCostDA;
@@ -616,8 +611,9 @@ function RendementContent() {
     }
 
     const costsUnqualified = visibleBlocks.some(b => b.costsUnqualified);
-    const totalNetProfitDA = costsUnqualified ? null : totalNetSalesDA - totalFarmCostDA;
-    const marginPerKg = selectedBlock!=="all" && selectedBlock!=="olivier" && totalNetProfitDA !== null && totalFruitKg > 0 ? totalNetProfitDA / totalFruitKg : null;
+    const weightsUnqualified = visibleBlocks.some(b => b.weightsUnqualified);
+    const totalNetProfitDA = costsUnqualified || weightsUnqualified ? null : totalNetSalesDA - totalFarmCostDA;
+    const marginPerKg = selectedBlock!=="all" && selectedBlock!=="olivier" && totalNetProfitDA !== null && totalFruitKg !== null && totalFruitKg > 0 ? totalNetProfitDA / totalFruitKg : null;
     const marginPerHa = null; // Surfaces et périmètres historiques non entièrement rapprochés; ne pas diviser par une surface imputée.
 
     return {
@@ -628,12 +624,15 @@ function RendementContent() {
       totalNetSalesDA,
       totalFarmCostDA,
       costsUnqualified,
+      weightsUnqualified,
       totalNetProfitDA,
       marginPerKg,
       marginPerHa,
     };
   }, [visibleBlocks, negoceTotals, selectedBlock]);
 
+  const incompleteWeight = isAr ? "وزن غير مكتمل" : "Poids incomplet";
+  const weightLabel = (kg:number|null, decimals=1) => kg === null ? incompleteWeight : `${formatNumber(kg, decimals)} kg`;
   const inputCls =
     "w-full min-w-0 max-w-full box-border rounded-lg border border-input bg-background px-2.5 py-1.5 text-xs font-medium";
 
@@ -765,14 +764,14 @@ function RendementContent() {
                 <span>{isAr ? "الإنتاج الإجمالي" : "Production Totale"}</span>
               </span>
               <p dir="ltr" className="text-lg font-black text-foreground">
-                {formatNumber(globalKpis.totalFruitKg, 1)} kg{" "}
-                <span className="text-xs font-bold text-muted-foreground">
-                  ({formatNumber(globalKpis.totalFruitKg / 1000, 2)} t)
-                </span>
+                {weightLabel(globalKpis.totalFruitKg)}{" "}
+                {globalKpis.totalFruitKg !== null && <span className="text-xs font-bold text-muted-foreground">
+                  {globalKpis.totalFruitKg !== null ? `(${formatNumber(globalKpis.totalFruitKg / 1000, 2)} t)` : ""}
+                </span>}
               </p>
               <div className="text-[10px] text-muted-foreground font-semibold flex flex-wrap gap-x-2">
                 {globalKpis.totalOilL > 0 && <span dir="ltr">🫒 {formatNumber(globalKpis.totalOilL, 0)} L huile</span>}
-                {globalKpis.totalFrigoKg > 0 && <span dir="ltr">❄️ Frigo: {formatNumber(globalKpis.totalFrigoKg, 0)} kg</span>}
+                {(globalKpis.totalFrigoKg === null || globalKpis.totalFrigoKg > 0) && <span dir="ltr">❄️ Frigo: {weightLabel(globalKpis.totalFrigoKg, 0)}</span>}
                 {globalKpis.totalCuveL > 0 && <span dir="ltr">🛢️ Cuve: {formatNumber(globalKpis.totalCuveL, 0)} L</span>}
               </div>
             </div>
@@ -783,7 +782,7 @@ function RendementContent() {
                 <span>{isAr ? "صافي المبيعات (الوكلاء / مباشر)" : "Ventes Nettes (DA)"}</span>
               </span>
               <p dir="ltr" className="text-lg font-black text-blue-700 dark:text-blue-300">
-                {formatDA(globalKpis.totalNetSalesDA, 0)}
+                {globalKpis.weightsUnqualified ? (isAr ? "جزئي " : "Partiel ") : ""}{formatDA(globalKpis.totalNetSalesDA, 0)}
               </p>
               <p className="text-[10px] text-muted-foreground">
                 {isAr ? "الخام − العمولات − حقوق الدخول" : "Brut − Commissions − Droits d'entrée"}
@@ -793,7 +792,7 @@ function RendementContent() {
             <div className="rounded-2xl border border-amber-500/30 bg-amber-500/5 p-3.5 shadow-xs space-y-1">
               <span className="text-[10px] font-black uppercase text-amber-800 dark:text-amber-300 flex items-center gap-1">
                 <Wallet className="h-3.5 w-3.5" />
-                <span>{globalKpis.costsUnqualified ? (isAr ? "تكلفة جزئية / تقديرية" : "Coûts partiels / estimés ou programmés (DA)") : (isAr ? "التكاليف المسجلة" : "Charges saisies (DA)")}</span>
+                <span>{globalKpis.costsUnqualified || globalKpis.weightsUnqualified ? (isAr ? "تكلفة جزئية / تقديرية" : "Coûts partiels / estimés ou programmés (DA)") : (isAr ? "التكاليف المسجلة" : "Charges saisies (DA)")}</span>
               </span>
               <p dir="ltr" className="text-lg font-black text-amber-800 dark:text-amber-300">
                 {formatDA(globalKpis.totalFarmCostDA, 0)}
@@ -863,7 +862,7 @@ function RendementContent() {
                       >
                         {b.isOlive
                           ? `${formatNumber(b.oilProducedL, 0)} L huile`
-                          : `${formatNumber(b.tonsPerHa, 2)} t/ha · ${formatNumber(b.kgPerTree, 2)} kg/arbre`}
+                          : b.tonsPerHa === null || b.kgPerTree === null ? incompleteWeight : `${formatNumber(b.tonsPerHa, 2)} t/ha · ${formatNumber(b.kgPerTree, 2)} kg/arbre`}
                       </span>
                       <span
                         dir="ltr"
@@ -888,13 +887,13 @@ function RendementContent() {
                         <span>{isAr ? "الإنتاج الصافي" : "Production nette"}</span>
                         <strong dir="ltr">
                           {b.isOlive
-                            ? `${formatNumber(b.productionKg, 0)} kg olives → ${formatNumber(b.oilProducedL, 0)} L`
-                            : `${formatNumber(b.productionKg, 1)} kg (${formatNumber(b.productionColis, 0)} colis)`}
+                            ? `${weightLabel(b.productionKg, 0)} olives → ${formatNumber(b.oilProducedL, 0)} L`
+                            : `${weightLabel(b.productionKg)} (${formatNumber(b.productionColis, 0)} colis)`}
                         </strong>
                       </div>
                       <div className="flex justify-between">
                         <span>{isAr ? "المبيعات الخام" : "Ventes brutes"}</span>
-                        <strong dir="ltr">{formatDA(b.grossSalesDA, 0)}</strong>
+                        <strong dir="ltr">{b.weightsUnqualified ? (isAr ? "جزئي " : "Partiel ") : ""}{formatDA(b.grossSalesDA, 0)}</strong>
                       </div>
                       {b.deductionsMandataireDA > 0 && (
                         <div className="flex justify-between text-rose-700 dark:text-rose-400">
@@ -905,7 +904,7 @@ function RendementContent() {
                       <div className="flex justify-between font-bold border-t pt-1">
                         <span>{isAr ? "صافي المبيعات" : "Ventes nettes"}</span>
                         <span dir="ltr" className="text-blue-700 dark:text-blue-300">
-                          {formatDA(b.netSalesDA, 0)}
+                          {b.weightsUnqualified ? (isAr ? "جزئي " : "Partiel ") : ""}{formatDA(b.netSalesDA, 0)}
                         </span>
                       </div>
                       <div className="flex justify-between font-bold">
@@ -969,7 +968,7 @@ function RendementContent() {
                           <Package className="h-3 w-3 text-amber-700" />
                           {isAr ? "مصاريف البيع" : "Charge de Vente"}
                         </span>
-                        <strong dir="ltr">{formatDA(b.harvestChargesDA, 0)}</strong>
+                        <strong dir="ltr">{b.weightsUnqualified ? (isAr ? "جزئي " : "Partiel ") : ""}{formatDA(b.harvestChargesDA, 0)}</strong>
                       </div>
 
                       {/* Saisie libre Autres frais campagne */}
@@ -989,7 +988,7 @@ function RendementContent() {
                       </div>
 
                       <div className="flex justify-between font-black border-t pt-1 text-amber-800 dark:text-amber-300">
-                        <span>{b.costsUnqualified ? (isAr ? "تكلفة جزئية / تقديرية" : "Sous-total partiel / estimé ou programmé") : (isAr ? "التكاليف المسجلة" : "Charges saisies (provenance à rapprocher)")}</span>
+                        <span>{b.resultUnqualified ? (isAr ? "تكلفة جزئية / تقديرية" : "Sous-total partiel / estimé ou programmé") : (isAr ? "التكاليف المسجلة" : "Charges saisies (provenance à rapprocher)")}</span>
                         <span dir="ltr">{formatDA(b.totalBlockCostDA, 0)}</span>
                       </div>
                     </div>
@@ -1040,7 +1039,7 @@ function RendementContent() {
                   {isAr ? "الكمية المشتراة" : "Volume acheté"}
                 </span>
                 <strong dir="ltr" className="text-sm font-black">
-                  {formatNumber(negoceTotals.totalBoughtKg, 1)} kg
+                  {weightLabel(negoceTotals.totalBoughtKg)}
                 </strong>
               </div>
               <div className="rounded-xl bg-card border p-2.5">
@@ -1048,7 +1047,7 @@ function RendementContent() {
                   {isAr ? "مخزون التبريد (تجارة)" : "En stock frigo"}
                 </span>
                 <strong dir="ltr" className="text-sm font-black text-sky-700 dark:text-sky-300">
-                  {formatNumber(negoceTotals.inStockFrigoKg, 1)} kg
+                  {weightLabel(negoceTotals.inStockFrigoKg)}
                 </strong>
               </div>
               <div className="rounded-xl bg-card border p-2.5">
@@ -1240,7 +1239,7 @@ function RendementContent() {
                           </span>
                         </div>
                         <p dir="ltr" className="text-[11px] text-muted-foreground">
-                          {formatNumber(n.weightKg, 1)} kg · Achat: {formatDA(n.purchasePriceDA)} · Frigo:{" "}
+                          {weightLabel(recordedNonnegative(n.weightKg) !== null && n.weightKg > 0 ? n.weightKg : null)} · Achat: {formatDA(n.purchasePriceDA)} · Frigo:{" "}
                           {formatDA(n.frigoCostDA)} · Vente: {formatDA(n.saleNetDA)}
                         </p>
                       </div>
