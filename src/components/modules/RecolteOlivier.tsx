@@ -20,81 +20,11 @@ import { useModuleRecords, useAllModuleRecords, useModuleActions } from "@/lib/m
 import { useTranslation } from "@/lib/i18n";
 import { type Parcel } from "@/data/parcels";
 
-const CUVE_INOX_CAPACITY_L = 5000;
+import { explicitCostNumber } from "@/lib/parcel-costs";
+import { readOliveManualCharges,commitOliveManualCharge,knownManualCharges,oliveHarvestCharges,olivePackagingCharges,oliveRawRevenue,oliveSaleRevenue,recordedMoneyAliases,type ManualOliveCharge } from "@/lib/olive-cost-provenance";
+import { OIL_CUVE_CAPACITY_L as CUVE_INOX_CAPACITY_L, explicitNonnegative,
+  countOrZero, oliveAlgeriaToday, qualifyOliveStock, prospectiveOliveStock, isOliveStockRowQualified } from "@/lib/olive-stock-qualification";
 const OLIVE_PARCEL_IDS = new Set(["p1", "p2", "p3", "p4"]);
-const CAMPAIGN_CHARGES_STORAGE_KEY = "doula_olive_campaign_charges_by_year_v2";
-
-interface OliveManualCharges {
-  taille?: string;
-  engrais?: string;
-  engineer?: string;
-}
-
-type OliveChargesByYear = Record<string, OliveManualCharges>;
-
-function loadManualCampaignChargesByYear(): OliveChargesByYear {
-  if (typeof window === "undefined") return {};
-  try {
-    const raw = localStorage.getItem(CAMPAIGN_CHARGES_STORAGE_KEY);
-    if (raw) return JSON.parse(raw) as OliveChargesByYear;
-    // Migration douce depuis l'ancienne clé v1
-    const v1 = localStorage.getItem("doula_olive_campaign_charges_v1");
-    if (v1) {
-      const parsed = JSON.parse(v1) as OliveManualCharges;
-      return { [String(new Date().getFullYear())]: parsed };
-    }
-    const legacy = localStorage.getItem("doula_olive_engineer_fees_v1");
-    if (legacy) {
-      const map = JSON.parse(legacy) as Record<string, number>;
-      const out: OliveChargesByYear = {};
-      for (const [yr, val] of Object.entries(map)) {
-        if (val) out[yr] = { engineer: String(val) };
-      }
-      return out;
-    }
-    return {};
-  } catch {
-    return {};
-  }
-}
-
-function saveManualCampaignChargesByYear(next: OliveChargesByYear) {
-  if (typeof window === "undefined") return;
-  try {
-    localStorage.setItem(CAMPAIGN_CHARGES_STORAGE_KEY, JSON.stringify(next));
-  } catch { }
-}
-
-function computeGenericRecordCost(r: any): number {
-  const t = Number(r?.total ?? r?.total_cost ?? 0);
-  if (Number.isFinite(t) && t > 0) return t;
-  const mo = parseFloat(String(r?.mainOeuvre ?? "0").replace(",", ".")) || 0;
-  const eq = parseFloat(String(r?.equipements ?? "0").replace(",", ".")) || 0;
-  if (mo + eq > 0) return mo + eq;
-  let sum = 0;
-  if (Array.isArray(r?.entries)) {
-    for (const e of r.entries) {
-      for (const it of e?.items || []) {
-        const q = parseFloat(String(it?.qty ?? it?.quantity ?? "0").replace(",", ".")) || 0;
-        const p = parseFloat(String(it?.price ?? "0").replace(",", ".")) || 0;
-        sum += q * p;
-      }
-    }
-  }
-  const items = Array.isArray(r?.items) ? r.items : Array.isArray(r?.products) ? r.products : [];
-  for (const it of items) {
-    const sub = Number(it?.cost ?? it?.total ?? 0);
-    if (Number.isFinite(sub) && sub > 0) {
-      sum += sub;
-    } else {
-      const q = parseFloat(String(it?.qty ?? it?.quantity ?? it?.volume ?? "0").replace(",", ".")) || 0;
-      const p = parseFloat(String(it?.price ?? "0").replace(",", ".")) || 0;
-      sum += q * p;
-    }
-  }
-  return Number.isFinite(sum) ? sum : 0;
-}
-
 export type OliveDestination = "trituration" | "vente_brut" | "mixte";
 export type OlivePaymentStatus = "paye" | "en_attente" | "partiel";
 export type OilFormat = "vrac" | "bidon_5l" | "bouteille_1l";
@@ -160,12 +90,6 @@ export interface OliveHarvestRecord {
   paidAmountDA?: number;
 }
 
-function getOilQualityFromAcidity(acidity?: number): "extra_vierge" | "vierge" | "courante" {
-  if (acidity === undefined || Number.isNaN(acidity) || acidity <= 0.8) return "extra_vierge";
-  if (acidity <= 2.0) return "vierge";
-  return "courante";
-}
-
 export function RecolteOlivier({
   parcelId,
   parcel,
@@ -199,11 +123,10 @@ export function RecolteOlivier({
   const [editingPackId, setEditingPackId] = useState<string | null>(null);
   const [editingSaleId, setEditingSaleId] = useState<string | null>(null);
 
-  const currentCalendarYear = new Date().getFullYear();
+  const currentCalendarYear = Number(oliveAlgeriaToday().slice(0,4));
   const [selectedYear, setSelectedYear] = useState<string>(String(currentCalendarYear));
-  const [manualChargesByYear, setManualChargesByYear] = useState<OliveChargesByYear>(
-    loadManualCampaignChargesByYear
-  );
+  const [manualRead,setManualRead]=useState(()=>readOliveManualCharges(localStorage));
+  const [manualWriteFailure,setManualWriteFailure]=useState(false);
 
   // Agrégation sur toute la campagne Oliviers (P1–P4)
   const allOliveCampaignRecords = useMemo(() => {
@@ -236,161 +159,68 @@ export function RecolteOlivier({
     return parcelRecords.filter((r) => String(r.date || "").slice(0, 4) === selectedYear);
   }, [parcelRecords, selectedYear]);
 
-  const activeYearKey = selectedYear === "all" ? String(currentCalendarYear) : selectedYear;
-  const manualCharges: OliveManualCharges = manualChargesByYear[activeYearKey] || {};
+  const manualCharges:ManualOliveCharge = selectedYear==="all"?{}:manualRead.byYear[selectedYear]||{};
 
-  const updateManualCharge = (field: keyof OliveManualCharges, value: string) => {
-    setManualChargesByYear((prev) => {
-      const next: OliveChargesByYear = {
-        ...prev,
-        [activeYearKey]: {
-          ...(prev[activeYearKey] || {}),
-          [field]: value,
-        },
-      };
-      saveManualCampaignChargesByYear(next);
-      return next;
-    });
+  const updateManualCharge = (field:keyof ManualOliveCharge,value:string) => {
+    if(value.trim()===""||selectedYear==="all"||manualRead.needsRecovery||manualWriteFailure)return;
+    const next=commitOliveManualCharge(localStorage,manualRead,selectedYear,field,value);
+    if(!next){setManualWriteFailure(true);toast.error(isAr?"لم يتم حفظ المصاريف":"Charges non enregistrées. Vérification requise.");return;}
+    setManualRead(next);
   };
 
   // Stock global campagne oliviers (Cuve Inox 5 000 L + Bidons 5 L + Bouteilles 1 L) & KPIs
+  const stockAsOf=oliveAlgeriaToday();
+  const confirmedStock=useMemo(()=>qualifyOliveStock(allOliveCampaignRecords,selectedYear,stockAsOf),[allOliveCampaignRecords,selectedYear,stockAsOf]);
+  const stockQualified=confirmedStock!==null&&selectedYear!=="all";
+  const stockUnknownLabel=isAr?"مخزون غير مؤكد":"Stock non qualifié";
+  const stockError=()=>toast.error(isAr?"الكميات أو المخزون غير مؤكدة. لم يتم التسجيل.":"Quantités ou stock non qualifiés. Aucun enregistrement.");
+  function admissible(id:string|null,next?:Omit<OliveHarvestRecord,"id"|"createdAt">){
+    return prospectiveOliveStock(allOliveCampaignRecords,selectedYear,parcelId,id,next)!==null;
+  }
   const oliveStats = useMemo(() => {
-    let totalOlivesTrituredKg = 0;
-    let totalOilGrossL = 0;
-    let totalNetOilL = 0;
-    let cuveL = 0;
-    let bidons5L = 0;
-    let bouteilles1L = 0;
-    let totalChargesDA = 0;
-    let totalRevenueDA = 0;
-    let totalCollectedDA = 0;
-    let soldOilLiters = 0;
-    let soldOilRevenueDA = 0;
-
-    for (const r of oliveCampaignRecords) {
-      const rType = r.recordType || "olive_harvest";
-      if (rType === "olive_harvest") {
-        totalOlivesTrituredKg += r.olivesTrituredKg || 0;
-        totalOilGrossL += r.oilObtainedL || 0;
-        totalNetOilL += r.netOilRecoveredL || 0;
-        cuveL += r.cuveInoxL || 0;
-        bidons5L += r.bidons5LCount || 0;
-        bouteilles1L += r.bouteilles1LCount || 0;
-        totalChargesDA += r.totalCharges ?? (parseFloat(r.mainOeuvre || "0") + parseFloat(r.transport || "0") + parseFloat(r.autres || "0"));
-        const rawRev = r.rawOliveRevenue || 0;
-        totalRevenueDA += rawRev;
-        totalCollectedDA += rawRev;
-      } else if (rType === "olive_packaging") {
-        cuveL -= r.transferFromCuveL || 0;
-        bidons5L += r.addedBidons5L || 0;
-        bouteilles1L += r.addedBouteilles1L || 0;
-        totalChargesDA += r.packagingCostDA || 0;
-      } else if (rType === "olive_sale") {
-        const fmt = r.oilFormat || "vrac";
-        const q = r.saleQty || 0;
-        const lit = r.saleLiters || (fmt === "bidon_5l" ? q * 5 : q);
-        if (fmt === "vrac") cuveL -= lit;
-        else if (fmt === "bidon_5l") bidons5L -= q;
-        else if (fmt === "bouteille_1l") bouteilles1L -= q;
-
-        const rev = r.totalVente || 0;
-        totalRevenueDA += rev;
-        soldOilLiters += lit;
-        soldOilRevenueDA += rev;
-        if (r.paymentStatus === "en_attente") {
-          totalCollectedDA += 0;
-        } else if (r.paymentStatus === "partiel") {
-          totalCollectedDA += r.paidAmountDA || 0;
-        } else {
-          totalCollectedDA += rev;
-        }
+    let knownHarvestChargesDA=0,knownSalesDA=0,knownPaidOilDA=0,soldOilLiters=0,soldOilRevenueDA=0;
+    let allOilSaleAmountsConfirmed=true,allOilPaymentsConfirmed=true,rawSalesRequirePaymentProof=false,harvestChargeIncomplete=false;
+    for(const r of oliveCampaignRecords){
+      const row=r as unknown as Record<string,unknown>;
+      if(r.recordType==="olive_harvest"){
+        const c=oliveHarvestCharges(row);knownHarvestChargesDA+=c.known;harvestChargeIncomplete ||= !c.complete;
+        const raw=oliveRawRevenue(row);
+        if(raw!==null)knownSalesDA+=raw;
+        if(raw===null||raw>0)rawSalesRequirePaymentProof=true;
+      }else if(r.recordType==="olive_packaging"){
+        const c=olivePackagingCharges(row);knownHarvestChargesDA+=c.known;harvestChargeIncomplete ||= !c.complete;
+      }else if(r.recordType==="olive_sale"){
+        const v=oliveSaleRevenue(row);
+        if(v.revenue===null||v.liters===null)allOilSaleAmountsConfirmed=false;
+        else {knownSalesDA+=v.revenue;soldOilRevenueDA+=v.revenue;soldOilLiters+=v.liters;}
+        if(v.paid===null)allOilPaymentsConfirmed=false;else knownPaidOilDA+=v.paid;
       }
     }
-
-    const isOliveAndSelectedYear = (r: any) => {
-      const pid = String(r?.parcelId || "").toLowerCase();
-      if (!OLIVE_PARCEL_IDS.has(pid) && pid !== parcelId.toLowerCase()) return false;
-      if (selectedYear === "all") return true;
-      const d = String(r?.date || r?.scheduled_at || "").slice(0, 4);
-      return d === selectedYear;
-    };
-
-    const autoTailleYearDA = (allTailleRecords || [])
-      .filter(isOliveAndSelectedYear)
-      .reduce((s, r) => s + computeGenericRecordCost(r), 0);
-
-    const autoEngraisYearDA = [
-      ...(allFertRecords || []),
-      ...(allPulvRecords || []),
-      ...(allPhytoRecords || []),
-      ...(allAmendRecords || []),
-    ]
-      .filter(isOliveAndSelectedYear)
-      .reduce((s, r) => s + computeGenericRecordCost(r), 0);
-
-    const tailleYearDA =
-      manualCharges.taille !== undefined && manualCharges.taille.trim() !== ""
-        ? parseFloat(manualCharges.taille.replace(",", ".")) || 0
-        : autoTailleYearDA;
-
-    const engraisYearDA =
-      manualCharges.engrais !== undefined && manualCharges.engrais.trim() !== ""
-        ? parseFloat(manualCharges.engrais.replace(",", ".")) || 0
-        : autoEngraisYearDA;
-
-    const engineerFeeDA =
-      manualCharges.engineer !== undefined && manualCharges.engineer.trim() !== ""
-        ? parseFloat(manualCharges.engineer.replace(",", ".")) || 0
-        : 0;
-
-    const harvestAndMillChargesDA = totalChargesDA;
-    const grandTotalChargesDA = harvestAndMillChargesDA + tailleYearDA + engraisYearDA + engineerFeeDA;
-
-    const safeCuveL = Math.max(0, cuveL);
-    const safeBidons5L = Math.max(0, bidons5L);
-    const safeBouteilles1L = Math.max(0, bouteilles1L);
-    const totalRemainingOilL = safeCuveL + safeBidons5L * 5 + safeBouteilles1L;
-    const cuvePct = Math.min(100, Math.round((safeCuveL / CUVE_INOX_CAPACITY_L) * 100));
-    const avgYieldLPerQ = totalOlivesTrituredKg > 0 ? (totalOilGrossL / totalOlivesTrituredKg) * 100 : 0;
-    const costPerLiterDA = totalNetOilL > 0 ? grandTotalChargesDA / totalNetOilL : 0;
-    const avgSalePricePerL = soldOilLiters > 0 ? soldOilRevenueDA / soldOilLiters : 950;
-    const estimatedStockValueDA = totalRemainingOilL * avgSalePricePerL;
-    const stockValueAtCostDA = totalRemainingOilL * costPerLiterDA;
-    const cashBalanceDA = totalCollectedDA - grandTotalChargesDA;
-    const netResultWithStockAtCostDA = totalCollectedDA + stockValueAtCostDA - grandTotalChargesDA;
-    const projectedNetResultDA = totalCollectedDA + estimatedStockValueDA - grandTotalChargesDA;
-
-    return {
-      totalOlivesTrituredKg,
-      totalNetOilL,
-      safeCuveL,
-      safeBidons5L,
-      safeBouteilles1L,
-      totalRemainingOilL,
-      cuvePct,
-      avgYieldLPerQ,
-      costPerLiterDA,
-      avgSalePricePerL,
-      estimatedStockValueDA,
-      stockValueAtCostDA,
-      harvestAndMillChargesDA,
-      autoTailleYearDA,
-      autoEngraisYearDA,
-      tailleYearDA,
-      engraisYearDA,
-      engineerFeeDA,
-      totalChargesDA: grandTotalChargesDA,
-      totalRevenueDA,
-      totalCollectedDA,
-      cashBalanceDA,
-      netResultDA: netResultWithStockAtCostDA,
-      projectedNetResultDA,
-    };
-  }, [oliveCampaignRecords, allTailleRecords, allFertRecords, allPulvRecords, allPhytoRecords, allAmendRecords, parcelId, selectedYear, manualCharges]);
+    // Actual annual manual amounts only, no inferred year, no planned intervention as cash expense,
+    // no duplicate allocation or inferred zero.
+    const manual=knownManualCharges(manualCharges);
+    const selected=(r:any)=> OLIVE_PARCEL_IDS.has(String(r.parcelId||"").toLowerCase())&&
+      String(r.date||"").slice(0,4)===selectedYear;
+    const recordedSubtotal=(rows:any[])=>rows.filter(selected).reduce((sum,r)=>{
+      const a=explicitCostNumber(r.total),b=explicitCostNumber(r.total_cost);
+      return sum+(a!==null&&b!==null&&Math.abs(a-b)>0.01?0:a??b??0);
+    },0);
+    const autoTailleYearDA=recordedSubtotal(allTailleRecords);
+    const autoEngraisYearDA=recordedSubtotal([...allFertRecords,...allPulvRecords,...allPhytoRecords,...allAmendRecords]);
+    const safeCuveL=confirmedStock?.cuve??0,safeBidons5L=confirmedStock?.bidons??0,safeBouteilles1L=confirmedStock?.bouteilles??0;
+    const totalRemainingOilL=confirmedStock?.totalRemainingOilL??0;
+    const cuvePct=Math.min(100,Math.round(safeCuveL/CUVE_INOX_CAPACITY_L*100));
+    const avgYieldLPerQ=confirmedStock&&confirmedStock.triturated>0?confirmedStock.gross/confirmedStock.triturated*100:null;
+    const avgSalePricePerL=allOilSaleAmountsConfirmed&&soldOilLiters>0?soldOilRevenueDA/soldOilLiters:null;
+    const estimatedStockValueDA=avgSalePricePerL===null?null:totalRemainingOilL*avgSalePricePerL;
+    return {safeCuveL,safeBidons5L,safeBouteilles1L,totalRemainingOilL,cuvePct,avgYieldLPerQ,estimatedStockValueDA,
+      knownHarvestChargesDA,knownAnnualChargesDA:manual.known,knownSalesDA,knownPaidOilDA,
+      autoTailleYearDA,autoEngraisYearDA,harvestChargeIncomplete,allOilPaymentsConfirmed,rawSalesRequirePaymentProof};
+  }, [oliveCampaignRecords,allTailleRecords,allFertRecords,allPulvRecords,allPhytoRecords,allAmendRecords,selectedYear,manualCharges,confirmedStock]);
 
   // Formulaire Bloc 1 + Bloc 2 + Bloc 3 initial (Cueillette + Trituration + Conditionnement)
   const [f, setF] = useState({
-    date: prefillDate || new Date().toISOString().slice(0, 10),
+    date: prefillDate || oliveAlgeriaToday(),
     inputUnit: "Kg" as "Kg" | "Quintaux",
     weightVal: "",
     destination: "trituration" as OliveDestination,
@@ -402,12 +232,12 @@ export function RecolteOlivier({
     autres: "",
     // Bloc 2 : Trituration
     millName: "",
-    triturationDate: prefillDate || new Date().toISOString().slice(0, 10),
+    triturationDate: prefillDate || oliveAlgeriaToday(),
     olivesTrituredKg: "",
     oilObtainedL: "",
     millFeeType: "da_quintal" as "da_forfait" | "da_quintal" | "nature_percent" | "nature_liters",
     millFeeValue: "",
-    acidityPercent: "0.5",
+    acidityPercent: "",
     // Bloc 3 : Répartition initiale
     bidons5LCount: "",
     bouteilles1LCount: "",
@@ -429,7 +259,7 @@ export function RecolteOlivier({
   // Modales Actions : Soutirer/Conditionner & Nouvelle Vente d'huile
   const [packModalOpen, setPackModalOpen] = useState(false);
   const [packForm, setPackForm] = useState({
-    date: new Date().toISOString().slice(0, 10),
+    date: oliveAlgeriaToday(),
     bidons5L: "",
     bouteilles1L: "",
     packagingCostDA: "",
@@ -438,7 +268,7 @@ export function RecolteOlivier({
 
   const [saleModalOpen, setSaleModalOpen] = useState(false);
   const [saleForm, setSaleForm] = useState({
-    date: new Date().toISOString().slice(0, 10),
+    date: oliveAlgeriaToday(),
     clientName: "",
     format: "bidon_5l" as OilFormat,
     qty: "",
@@ -449,19 +279,20 @@ export function RecolteOlivier({
   });
 
   // Calculs temps réel du formulaire Cueillette + Trituration
-  const rawWeightNum = parseFloat(f.weightVal) || 0;
+  const rawWeightParsed=explicitNonnegative(f.weightVal);
+  const rawWeightNum = rawWeightParsed ?? 0;
   const harvestedKg = f.inputUnit === "Quintaux" ? rawWeightNum * 100 : rawWeightNum;
-  const rawSoldKg = f.destination === "vente_brut" ? harvestedKg : f.destination === "mixte" ? parseFloat(f.rawOliveSoldKg) || 0 : 0;
-  const rawSoldRev = rawSoldKg * (parseFloat(f.rawOlivePricePerKg) || 0);
+  const rawSoldKg = f.destination === "vente_brut" ? harvestedKg : f.destination === "mixte" ? explicitNonnegative(f.rawOliveSoldKg) ?? NaN : 0;
+  const rawSoldRev = rawSoldKg * (explicitNonnegative(f.rawOlivePricePerKg) ?? 0);
 
   const trituredKg =
     f.destination === "vente_brut"
       ? 0
-      : parseFloat(f.olivesTrituredKg) || Math.max(0, harvestedKg - rawSoldKg);
-  const oilGrossL = f.destination === "vente_brut" ? 0 : parseFloat(f.oilObtainedL) || 0;
+      : explicitNonnegative(f.olivesTrituredKg) ?? NaN;
+  const oilGrossL = f.destination === "vente_brut" ? 0 : explicitNonnegative(f.oilObtainedL) ?? NaN;
   const yieldLPerQuintal = trituredKg > 0 ? (oilGrossL / trituredKg) * 100 : 0;
 
-  const millVal = parseFloat(f.millFeeValue) || 0;
+  const millVal = f.destination==="vente_brut"?0:explicitNonnegative(f.millFeeValue) ?? NaN;
   const millFeeDA =
     f.millFeeType === "da_forfait"
       ? millVal
@@ -475,22 +306,20 @@ export function RecolteOlivier({
         ? millVal
         : 0;
 
-  const netOilL = Math.max(0, oilGrossL - millFeeLiters);
-  const acidityNum = parseFloat(f.acidityPercent);
-  const oilQuality = getOilQualityFromAcidity(Number.isNaN(acidityNum) ? 0.5 : acidityNum);
+  const netOilL = oilGrossL - millFeeLiters;
+  const acidityNum = explicitNonnegative(f.acidityPercent);
 
-  const bid5 = parseInt(f.bidons5LCount || "0", 10) || 0;
-  const bout1 = parseInt(f.bouteilles1LCount || "0", 10) || 0;
+  const bid5 = f.destination==="vente_brut"?0:countOrZero(f.bidons5LCount) ?? NaN;
+  const bout1 = f.destination==="vente_brut"?0:countOrZero(f.bouteilles1LCount) ?? NaN;
   const packagedL = bid5 * 5 + bout1;
-  const cuveInoxAddedL = Math.max(0, netOilL - packagedL);
+  const cuveInoxAddedL = netOilL - packagedL;
 
-  const formChargesDA =
-    (parseFloat(f.mainOeuvre) || 0) +
-    (parseFloat(f.transport) || 0) +
-    (parseFloat(f.sacsCaisses) || 0) +
-    (parseFloat(f.autres) || 0) +
-    millFeeDA +
-    (parseFloat(f.packagingCostDA) || 0);
+  const formCharge=oliveHarvestCharges({destination:f.destination,mainOeuvre:f.mainOeuvre,transport:f.transport,
+    sacsCaisses:f.sacsCaisses,autres:f.autres,millFeeDA,millFeeType:f.millFeeType,millFeeValue:millVal,olivesTrituredKg:trituredKg,packagingCostDA:f.destination==="vente_brut"?0:f.packagingCostDA});
+  const formChargesDA=formCharge.known;
+  const costsUnknownLabel=isAr?"تكلفة غير مكتملة":"Coût non qualifié";
+  const moneyError=()=>toast.error(isAr?"المبالغ غير مؤكدة. لم يتم التعديل.":"Montants non qualifiés. Aucun enregistrement.");
+  const invalidOptionalMoney=(v:string)=>v.trim()!==""&&explicitCostNumber(v)===null;
 
   function saveOliveHarvest() {
     if (!f.date || harvestedKg <= 0) {
@@ -498,6 +327,19 @@ export function RecolteOlivier({
       return;
     }
 
+    if([f.mainOeuvre,f.transport,f.sacsCaisses,f.autres,f.packagingCostDA].some(invalidOptionalMoney)){moneyError();return;}
+    if(editingHarvestId){
+      const old=parcelRecords.find(r=>r.id===editingHarvestId);
+      if(old){
+        const row=old as unknown as Record<string,unknown>;
+        const aliases=recordedMoneyAliases(row,"totalCharges","total");
+        const revenue=recordedMoneyAliases(row,"rawOliveRevenue","totalVente");
+        const oldCost=oliveHarvestCharges(row);
+        if(aliases.present&&(!formCharge.complete||!oldCost.complete)||revenue.present&&oliveRawRevenue(row)===null){moneyError();return;}
+      }
+    }
+    if(rawSoldKg>0 && explicitNonnegative(f.rawOlivePricePerKg)===null){stockError();return;}
+    if(f.acidityPercent.trim()!=="" && acidityNum===null){stockError();return;}
     const payload: Omit<OliveHarvestRecord, "id" | "createdAt"> = {
       recordMode: "olivier",
       recordType: "olive_harvest",
@@ -509,14 +351,14 @@ export function RecolteOlivier({
       inputUnit: f.inputUnit,
       destination: f.destination,
       rawOliveSoldKg: rawSoldKg,
-      rawOlivePricePerKg: parseFloat(f.rawOlivePricePerKg) || 0,
+      rawOlivePricePerKg: explicitNonnegative(f.rawOlivePricePerKg) ?? undefined,
       rawOliveRevenue: rawSoldRev,
       mainOeuvre: f.mainOeuvre,
       transport: f.transport,
       sacsCaisses: f.sacsCaisses,
       autres: f.autres,
       millName: f.millName.trim() || undefined,
-      triturationDate: f.destination !== "vente_brut" ? f.triturationDate || f.date : undefined,
+      triturationDate: f.destination !== "vente_brut" ? f.triturationDate : undefined,
       olivesTrituredKg: trituredKg,
       oilObtainedL: oilGrossL,
       yieldLPerQuintal: Math.round(yieldLPerQuintal * 10) / 10,
@@ -524,20 +366,20 @@ export function RecolteOlivier({
       millFeeValue: millVal,
       millFeeDA,
       millFeeLiters,
-      netOilRecoveredL: Math.round(netOilL * 10) / 10,
-      acidityPercent: Number.isNaN(acidityNum) ? undefined : acidityNum,
-      oilQuality,
-      cuveInoxL: Math.round(cuveInoxAddedL * 10) / 10,
+      netOilRecoveredL: netOilL,
+      acidityPercent: acidityNum ?? undefined,
+      cuveInoxL: cuveInoxAddedL,
       bidons5LCount: bid5,
       bouteilles1LCount: bout1,
-      packagingCostDA: parseFloat(f.packagingCostDA) || 0,
+      packagingCostDA: f.destination==="vente_brut"?0:explicitCostNumber(f.packagingCostDA)??undefined,
       totalVente: rawSoldRev,
-      totalCharges: formChargesDA,
-      total: formChargesDA,
-      net: rawSoldRev - formChargesDA,
+      totalCharges: formCharge.complete?formChargesDA:undefined,
+      total: formCharge.complete?formChargesDA:undefined,
+      net: formCharge.complete?rawSoldRev-formChargesDA:undefined,
       notes: f.notes,
     };
 
+    if(!admissible(editingHarvestId,payload)){stockError();return;}
     if (editingHarvestId) {
       update(parcelId, "recolte", editingHarvestId, payload);
       toast.success(isAr ? "تم تحديث الدفعة بنجاح" : "Cueillette & trituration mises à jour !");
@@ -559,6 +401,7 @@ export function RecolteOlivier({
       olivesTrituredKg: "",
       oilObtainedL: "",
       millFeeValue: "",
+      acidityPercent: "",
       bidons5LCount: "",
       bouteilles1LCount: "",
       packagingCostDA: "",
@@ -567,23 +410,24 @@ export function RecolteOlivier({
   }
 
   function savePackagingTransfer() {
-    const b5 = parseInt(packForm.bidons5L || "0", 10) || 0;
-    const b1 = parseInt(packForm.bouteilles1L || "0", 10) || 0;
+    const b5 = countOrZero(packForm.bidons5L);
+    const b1 = countOrZero(packForm.bouteilles1L);
+    if(b5===null||b1===null){stockError();return;}
     const litersNeeded = b5 * 5 + b1;
     if (litersNeeded <= 0) {
       toast.error(isAr ? "أدخل عدد الصفائح أو القارورات" : "Indiquez le nombre de bidons ou bouteilles.");
       return;
     }
-    if (litersNeeded > oliveStats.safeCuveL + 0.01) {
-      toast.error(
-        isAr
-          ? `الكمية المطلوبة (${litersNeeded} لتر) تتجاوز المتاح في الخزان (${oliveStats.safeCuveL.toFixed(1)} لتر)`
-          : `Volume demandé (${litersNeeded} L) supérieur au stock en Cuve Inox (${oliveStats.safeCuveL.toFixed(1)} L).`
-      );
-      return;
+    if(invalidOptionalMoney(packForm.packagingCostDA)){moneyError();return;}
+    const costDA=explicitCostNumber(packForm.packagingCostDA);
+    if(editingPackId){
+      const old=parcelRecords.find(r=>r.id===editingPackId);
+      if(old){
+        const row=old as unknown as Record<string,unknown>;
+        const aliases=recordedMoneyAliases(row,"totalCharges","total");
+        if(aliases.present&&(costDA===null||!olivePackagingCharges(row).complete)){moneyError();return;}
+      }
     }
-
-    const costDA = parseFloat(packForm.packagingCostDA) || 0;
     const payload: Omit<OliveHarvestRecord, "id" | "createdAt"> = {
       recordMode: "olivier",
       recordType: "olive_packaging",
@@ -594,14 +438,15 @@ export function RecolteOlivier({
       transferFromCuveL: litersNeeded,
       addedBidons5L: b5,
       addedBouteilles1L: b1,
-      packagingCostDA: costDA,
+      packagingCostDA: costDA??undefined,
       totalVente: 0,
-      totalCharges: costDA,
-      total: costDA,
-      net: -costDA,
+      totalCharges: costDA??undefined,
+      total: costDA??undefined,
+      net: costDA===null?undefined:-costDA,
       notes: packForm.notes,
     };
 
+    if(!admissible(editingPackId,payload)){stockError();return;}
     if (editingPackId) {
       update(parcelId, "recolte", editingPackId, payload);
       toast.success(isAr ? "تم تحديث عملية التعبئة" : "Soutirage mis à jour !");
@@ -611,32 +456,22 @@ export function RecolteOlivier({
       toast.success(isAr ? "تم التعبئة من خزان الإينوكس بنجاح" : "Soutirage & conditionnement enregistrés !");
     }
     setPackModalOpen(false);
-    setPackForm({ date: new Date().toISOString().slice(0, 10), bidons5L: "", bouteilles1L: "", packagingCostDA: "", notes: "" });
+    setPackForm({ date: oliveAlgeriaToday(), bidons5L: "", bouteilles1L: "", packagingCostDA: "", notes: "" });
   }
 
   function saveOilSale() {
-    const q = parseFloat(saleForm.qty) || 0;
-    const unitP = parseFloat(saleForm.unitPriceDA) || 0;
+    const q=explicitNonnegative(saleForm.qty) ?? 0;
+    const unitP=explicitNonnegative(saleForm.unitPriceDA) ?? 0;
+    if(saleForm.format!=="vrac"&&!Number.isSafeInteger(q)){stockError();return;}
     if (q <= 0 || unitP <= 0) {
       toast.error(isAr ? "أدخل الكمية وسعر البيع" : "Indiquez la quantité et le prix unitaire.");
       return;
     }
 
     const liters = saleForm.format === "bidon_5l" ? q * 5 : q;
-    if (saleForm.format === "vrac" && liters > oliveStats.safeCuveL + 0.01) {
-      toast.error(isAr ? "المخزون غير كافٍ في الخزان" : "Stock insuffisant dans la Cuve Inox.");
-      return;
-    }
-    if (saleForm.format === "bidon_5l" && q > oliveStats.safeBidons5L) {
-      toast.error(isAr ? "عدد صفائح 5 لتر غير كافٍ" : "Stock de bidons 5 L insuffisant.");
-      return;
-    }
-    if (saleForm.format === "bouteille_1l" && q > oliveStats.safeBouteilles1L) {
-      toast.error(isAr ? "عدد قارورات 1 لتر غير كافٍ" : "Stock de bouteilles 1 L insuffisant.");
-      return;
-    }
-
     const gross = q * unitP;
+    const paid=explicitCostNumber(saleForm.paidAmountDA);
+    if(!Number.isFinite(gross)||saleForm.paymentStatus==="partiel"&&(paid===null||paid<=0||paid>=gross)){moneyError();return;}
     const payload: Omit<OliveHarvestRecord, "id" | "createdAt"> = {
       recordMode: "olivier",
       recordType: "olive_sale",
@@ -650,7 +485,7 @@ export function RecolteOlivier({
       saleLiters: liters,
       unitPriceDA: unitP,
       paymentStatus: saleForm.paymentStatus,
-      paidAmountDA: saleForm.paymentStatus === "partiel" ? parseFloat(saleForm.paidAmountDA) || 0 : undefined,
+      paidAmountDA: saleForm.paymentStatus === "partiel" ? paid! : undefined,
       totalVente: gross,
       totalCharges: 0,
       total: 0,
@@ -658,6 +493,14 @@ export function RecolteOlivier({
       notes: saleForm.notes,
     };
 
+    if(!admissible(editingSaleId,payload)){stockError();return;}
+    if(editingSaleId){
+      const old=parcelRecords.find(r=>r.id===editingSaleId);
+      if(old&&explicitCostNumber(old.totalVente)!==null){
+        const v=oliveSaleRevenue(old as unknown as Record<string,unknown>);
+        if(v.revenue===null||v.paid===null){moneyError();return;}
+      }
+    }
     if (editingSaleId) {
       update(parcelId, "recolte", editingSaleId, payload);
       toast.success(isAr ? "تم تحديث عملية البيع" : "Vente d'huile mise à jour !");
@@ -668,7 +511,7 @@ export function RecolteOlivier({
     }
     setSaleModalOpen(false);
     setSaleForm({
-      date: new Date().toISOString().slice(0, 10),
+      date: oliveAlgeriaToday(),
       clientName: "",
       format: "bidon_5l",
       qty: "",
@@ -680,14 +523,15 @@ export function RecolteOlivier({
   }
 
   function handleEditRecord(r: OliveHarvestRecord) {
+    if(selectedYear==="all"||!isOliveStockRowQualified(r)){stockError();return;}
     const rType = r.recordType || "olive_harvest";
     if (rType === "olive_packaging") {
       setEditingPackId(r.id);
       setPackForm({
-        date: r.date || new Date().toISOString().slice(0, 10),
+        date: r.date || oliveAlgeriaToday(),
         bidons5L: r.addedBidons5L ? String(r.addedBidons5L) : "",
         bouteilles1L: r.addedBouteilles1L ? String(r.addedBouteilles1L) : "",
-        packagingCostDA: r.packagingCostDA ? String(r.packagingCostDA) : "",
+        packagingCostDA: r.packagingCostDA !== undefined ? String(r.packagingCostDA) : "",
         notes: r.notes || "",
       });
       setPackModalOpen(true);
@@ -696,30 +540,30 @@ export function RecolteOlivier({
     if (rType === "olive_sale") {
       setEditingSaleId(r.id);
       setSaleForm({
-        date: r.date || new Date().toISOString().slice(0, 10),
+        date: r.date || oliveAlgeriaToday(),
         clientName: r.clientName || "",
         format: r.oilFormat || "bidon_5l",
         qty: r.saleQty ? String(r.saleQty) : "",
-        unitPriceDA: r.unitPriceDA ? String(r.unitPriceDA) : "",
+        unitPriceDA: r.unitPriceDA !== undefined ? String(r.unitPriceDA) : "",
         paymentStatus: r.paymentStatus || "paye",
-        paidAmountDA: r.paidAmountDA ? String(r.paidAmountDA) : "",
+        paidAmountDA: r.paidAmountDA !== undefined ? String(r.paidAmountDA) : "",
         notes: r.notes || "",
       });
       setSaleModalOpen(true);
       return;
     }
     // olive_harvest
-    const wKg = r.weightKg ?? (parseFloat(r.qty || "0") || 0);
+    const wKg = r.weightKg!;
     const unit = r.inputUnit || "Kg";
     const displayedWeight = unit === "Quintaux" ? String(wKg / 100) : String(wKg);
     setEditingHarvestId(r.id);
     setF({
-      date: r.date || new Date().toISOString().slice(0, 10),
+      date: r.date || oliveAlgeriaToday(),
       inputUnit: unit,
       weightVal: displayedWeight,
       destination: r.destination || "trituration",
       rawOliveSoldKg: r.rawOliveSoldKg ? String(r.rawOliveSoldKg) : "",
-      rawOlivePricePerKg: r.rawOlivePricePerKg ? String(r.rawOlivePricePerKg) : "",
+      rawOlivePricePerKg: r.rawOlivePricePerKg !== undefined ? String(r.rawOlivePricePerKg) : "",
       mainOeuvre: r.mainOeuvre || "",
       transport: r.transport || "",
       sacsCaisses: r.sacsCaisses || "",
@@ -729,23 +573,17 @@ export function RecolteOlivier({
       olivesTrituredKg: r.olivesTrituredKg ? String(r.olivesTrituredKg) : "",
       oilObtainedL: r.oilObtainedL ? String(r.oilObtainedL) : "",
       millFeeType: r.millFeeType || "da_quintal",
-      millFeeValue: r.millFeeValue ? String(r.millFeeValue) : "",
-      acidityPercent: r.acidityPercent !== undefined ? String(r.acidityPercent) : "0.5",
+      millFeeValue: r.millFeeValue !== undefined ? String(r.millFeeValue) : "",
+      acidityPercent: r.acidityPercent !== undefined ? String(r.acidityPercent) : "",
       bidons5LCount: r.bidons5LCount ? String(r.bidons5LCount) : "",
       bouteilles1LCount: r.bouteilles1LCount ? String(r.bouteilles1LCount) : "",
-      packagingCostDA: r.packagingCostDA ? String(r.packagingCostDA) : "",
+      packagingCostDA: r.packagingCostDA !== undefined ? String(r.packagingCostDA) : "",
       notes: r.notes || "",
     });
     onOpenForm?.();
   }
 
   const cls = "rounded-lg border border-input bg-background px-2.5 py-1.5 text-xs sm:text-sm w-full";
-  const qualityBadge = (q?: string) => {
-    if (q === "extra_vierge") return { label: isAr ? "بكر ممتاز (≤ 0.8%)" : "Extra Vierge (≤ 0,8 %)", cls: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30" };
-    if (q === "vierge") return { label: isAr ? "بكر (≤ 2%)" : "Vierge (≤ 2 %)", cls: "bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-500/30" };
-    return { label: isAr ? "عادي (> 2%)" : "Courante (> 2 %)", cls: "bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30" };
-  };
-
   return (
     <div className="space-y-4" dir={isAr ? "rtl" : "ltr"}>
       {/* SÉLECTEUR D'ANNÉE (Séparation stricte des résultats par année) */}
@@ -798,7 +636,12 @@ export function RecolteOlivier({
             <div className="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
-                onClick={() => setPackModalOpen(true)}
+                disabled={!stockQualified}
+                onClick={() => {
+                  setEditingPackId(null);
+                  setPackForm({ date: oliveAlgeriaToday(), bidons5L:"",bouteilles1L:"",packagingCostDA:"",notes:"" });
+                  setPackModalOpen(true);
+                }}
                 className="inline-flex items-center gap-1 rounded-xl border border-emerald-600/40 bg-card hover:bg-emerald-500/10 px-2.5 py-1.5 text-[11px] font-black text-emerald-800 dark:text-emerald-200 cursor-pointer"
               >
                 <ArrowRightLeft className="h-3.5 w-3.5" />
@@ -806,7 +649,12 @@ export function RecolteOlivier({
               </button>
               <button
                 type="button"
-                onClick={() => setSaleModalOpen(true)}
+                disabled={!stockQualified}
+                onClick={() => {
+                  setEditingSaleId(null);
+                  setSaleForm({date:oliveAlgeriaToday(),clientName:"",format:"bidon_5l",qty:"",unitPriceDA:"",paymentStatus:"paye",paidAmountDA:"",notes:""});
+                  setSaleModalOpen(true);
+                }}
                 className="inline-flex items-center gap-1 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white px-3 py-1.5 text-[11px] font-black shadow-xs cursor-pointer"
               >
                 <ShoppingCart className="h-3.5 w-3.5" />
@@ -816,6 +664,8 @@ export function RecolteOlivier({
           )}
         </div>
 
+        {!stockQualified&&<p role="alert" className="text-sm font-bold text-amber-800">{selectedYear==="all"?(isAr?"اختر سنة لتأكيد المخزون":"Sélectionnez une année pour qualifier le stock"):stockUnknownLabel}</p>}
+        {stockQualified&&<>
         {/* Barre visuelle Cuve Inox 5 000 L */}
         <div className="space-y-1.5">
           <div className="flex items-center justify-between text-xs font-black">
@@ -853,6 +703,7 @@ export function RecolteOlivier({
             </p>
           </div>
         </div>
+        </>}
       </div>
 
       {/* FORMULAIRE BLOC 1 (CUEILLETTE) + BLOC 2 (TRITURATION) + CONDITIONNEMENT INITIAL */}
@@ -867,7 +718,7 @@ export function RecolteOlivier({
             {onCloseForm && (
               <button
                 type="button"
-                onClick={onCloseForm}
+                onClick={() => {setEditingHarvestId(null);onCloseForm?.();}}
                 className="p-1 rounded-lg text-muted-foreground hover:bg-muted cursor-pointer"
                 aria-label={isAr ? "إغلاق" : "Fermer"}
               >
@@ -991,7 +842,7 @@ export function RecolteOlivier({
                     inputMode="decimal"
                     value={f.olivesTrituredKg}
                     onChange={(e) => setF({ ...f, olivesTrituredKg: e.target.value })}
-                    placeholder={`${isAr ? "وزن معصور (كغ)" : "Olives triturées (Kg)"} (${Math.max(0, harvestedKg - rawSoldKg) || 0})`}
+                    placeholder={isAr ? "وزن معصور (كغ)" : "Olives triturées (Kg)"}
                     className={cls}
                   />
                 </div>
@@ -1055,8 +906,8 @@ export function RecolteOlivier({
                       placeholder={isAr ? "الحموضة %" : "Acidité %"}
                       className={cls}
                     />
-                    <span className={`shrink-0 rounded-lg border px-2 py-1.5 text-[10px] font-black whitespace-nowrap ${qualityBadge(oilQuality).cls}`}>
-                      {qualityBadge(oilQuality).label}
+                    <span className="shrink-0 rounded-lg border px-2 py-1.5 text-[10px] font-black whitespace-nowrap">
+                      {isAr?"الجودة غير مؤكدة":"Qualité non qualifiée"}
                     </span>
                   </div>
                 </div>
@@ -1102,13 +953,11 @@ export function RecolteOlivier({
                   ? "3. تكاليف الحملة — التقليم · الأسمدة · أتعاب المهندس"
                   : "3. Charges Annuelles Campagne — Taille · Engrais · Ingénieur"}
               </h4>
-              {netOilL > 0 && (
-                <span dir="ltr" className="text-[11px] font-black text-emerald-700 dark:text-emerald-300">
-                  {((formChargesDA + oliveStats.tailleYearDA + oliveStats.engraisYearDA + oliveStats.engineerFeeDA) / netOilL).toFixed(0)} DA/L
-                </span>
-              )}
+              <span>{costsUnknownLabel}</span>
             </div>
 
+            {(manualRead.unscoped||manualRead.needsRecovery||manualWriteFailure)&&<p role="alert">{isAr?"مصاريف تاريخية غير مؤكدة تحتاج مراجعة":"Charges historiques non affectées ou non vérifiables. Rapprochement requis."}</p>}
+            <p className="text-xs text-muted-foreground">{isAr?"مجاميع مسجلة في الوحدات، غير مؤكدة كمصاريف فعلية":"Sous-totaux enregistrés dans les modules (non qualifiés comme dépenses effectives, non additionnés)"} : {formatDA(oliveStats.autoTailleYearDA)} / {formatDA(oliveStats.autoEngraisYearDA)}</p>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
               <div className="rounded-xl bg-muted/30 border p-2.5">
                 <label className="text-[10px] font-bold text-muted-foreground block mb-1">
@@ -1118,10 +967,10 @@ export function RecolteOlivier({
                   type="number"
                   dir="ltr"
                   inputMode="decimal"
-                  disabled={!canEdit}
-                  value={manualCharges.taille ?? (oliveStats.autoTailleYearDA > 0 ? String(oliveStats.autoTailleYearDA) : "")}
+                  disabled={!canEdit||selectedYear==="all"||manualRead.needsRecovery||manualWriteFailure}
+                  value={manualCharges.taille ?? ""}
                   onChange={(e) => updateManualCharge("taille", e.target.value)}
-                  placeholder={`${oliveStats.autoTailleYearDA} DA`}
+                  placeholder="—"
                   className="w-full rounded-lg border border-input bg-background px-2 py-1 text-xs font-black text-foreground"
                 />
               </div>
@@ -1134,10 +983,10 @@ export function RecolteOlivier({
                   type="number"
                   dir="ltr"
                   inputMode="decimal"
-                  disabled={!canEdit}
-                  value={manualCharges.engrais ?? (oliveStats.autoEngraisYearDA > 0 ? String(oliveStats.autoEngraisYearDA) : "")}
+                  disabled={!canEdit||selectedYear==="all"||manualRead.needsRecovery||manualWriteFailure}
+                  value={manualCharges.engrais ?? ""}
                   onChange={(e) => updateManualCharge("engrais", e.target.value)}
-                  placeholder={`${oliveStats.autoEngraisYearDA} DA`}
+                  placeholder="—"
                   className="w-full rounded-lg border border-input bg-background px-2 py-1 text-xs font-black text-foreground"
                 />
               </div>
@@ -1150,10 +999,10 @@ export function RecolteOlivier({
                   type="number"
                   dir="ltr"
                   inputMode="decimal"
-                  disabled={!canEdit}
+                  disabled={!canEdit||selectedYear==="all"||manualRead.needsRecovery||manualWriteFailure}
                   value={manualCharges.engineer ?? ""}
                   onChange={(e) => updateManualCharge("engineer", e.target.value)}
-                  placeholder="0 DA"
+                  placeholder="—"
                   className="w-full rounded-lg border border-input bg-background px-2 py-1 text-xs font-black text-foreground"
                 />
               </div>
@@ -1169,7 +1018,7 @@ export function RecolteOlivier({
 
           <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-2.5 text-xs">
             <span className="font-bold text-muted-foreground">
-              {isAr ? "تكاليف الدفعة :" : "Charges lot :"} <strong dir="ltr" className="text-foreground">{formatDA(formChargesDA)}</strong>
+              {isAr ? "تكاليف الدفعة :" : "Charges lot :"} <strong dir="ltr" className="text-foreground">{formatDA(formChargesDA)}{!formCharge.complete? ` · ${costsUnknownLabel}`:""}</strong>
             </span>
             <button
               type="button"
@@ -1193,17 +1042,17 @@ export function RecolteOlivier({
       )}
 
       {/* BLOC 4 : KPI AUTOMATIQUES DE RENTABILITÉ OLÉICOLE */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+      {stockQualified ? <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
         <div className="rounded-xl border bg-card p-3">
           <span className="text-[10px] font-bold text-muted-foreground block">{isAr ? "المردود المتوسط" : "Rendement moyen"}</span>
           <p dir="ltr" className="text-base font-black text-emerald-700 dark:text-emerald-300">
-            {formatNumber(oliveStats.avgYieldLPerQ, 1)} L/Q
+            {oliveStats.avgYieldLPerQ===null?"—":`${formatNumber(oliveStats.avgYieldLPerQ,1)} L/Q`}
           </p>
         </div>
         <div className="rounded-xl border bg-card p-3">
           <span className="text-[10px] font-bold text-muted-foreground block">{isAr ? "تكلفة اللتر" : "Coût de revient / L"}</span>
           <p dir="ltr" className="text-base font-black text-foreground">
-            {formatDA(oliveStats.costPerLiterDA)}/L
+            {costsUnknownLabel}
           </p>
         </div>
         <div className="rounded-xl border bg-card p-3">
@@ -1212,32 +1061,21 @@ export function RecolteOlivier({
             {formatNumber(oliveStats.totalRemainingOilL, 0)} L
           </p>
           <span dir="ltr" className="text-[10px] text-muted-foreground font-semibold block">
-            {isAr ? "قيمة البيع :" : "Vente ≈"} {formatDA(oliveStats.estimatedStockValueDA)}
+            {isAr ? "قيمة البيع :" : "Vente ≈"} {oliveStats.estimatedStockValueDA===null?(isAr?"سعر غير مؤكد":"Prix non qualifié"):formatDA(oliveStats.estimatedStockValueDA)}
           </span>
-          {oliveStats.stockValueAtCostDA > 0 && (
-            <span dir="ltr" className="text-[10px] text-muted-foreground/80 font-medium block">
-              {isAr ? "بسعر التكلفة :" : "Prix revient :"} {formatDA(oliveStats.stockValueAtCostDA)}
-            </span>
-          )}
         </div>
         <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-3">
           <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300 flex items-center gap-1">
             <TrendingUp className="h-3 w-3" />
             <span>{isAr ? "النتيجة الصافية (مع المخزون)" : "Résultat Net (avec stock)"}</span>
           </span>
-          <p dir="ltr" className={`text-base font-black ${oliveStats.netResultDA >= 0 ? "text-emerald-700 dark:text-emerald-300" : "text-destructive"}`}>
-            {oliveStats.netResultDA >= 0 ? "+" : ""}{formatDA(oliveStats.netResultDA)}
-          </p>
-          {oliveStats.totalRemainingOilL > 0 && (
-            <span dir="ltr" className="text-[10px] font-bold text-emerald-700/90 dark:text-emerald-300/90 block">
-              {isAr ? "بعد بيع المخزون :" : "Potentiel vente :"} {oliveStats.projectedNetResultDA >= 0 ? "+" : ""}{formatDA(oliveStats.projectedNetResultDA)}
-            </span>
-          )}
-          <span dir="ltr" className="text-[10px] text-muted-foreground font-semibold block">
-            {isAr ? "الخزينة :" : "Trésorerie :"} {formatDA(oliveStats.cashBalanceDA)} (+{formatNumber(oliveStats.totalCollectedDA, 0)} / −{formatNumber(oliveStats.totalChargesDA, 0)})
-          </span>
+          <p className="text-sm font-black">{costsUnknownLabel}</p>
+          <p>{isAr?"تكاليف مسجلة (جزئية)":"Charges du lot enregistrées (partielles)"}: {formatDA(oliveStats.knownHarvestChargesDA)}</p>
+          <p>{isAr?"تكاليف سنوية مسجلة (جزئية)":"Charges annuelles saisies (partielles)"}: {formatDA(oliveStats.knownAnnualChargesDA)}</p>
+          <p>{isAr?"مبيعات مؤكدة (جزئية)":"Ventes documentées (sous-total)"}: {formatDA(oliveStats.knownSalesDA)}</p>
+          <p>{isAr?"دفعات الزيت المؤكدة (جزئية)":"Encaissements huile documentés (sous-total)"}: {formatDA(oliveStats.knownPaidOilDA)}</p>
         </div>
-      </div>
+      </div> : <p className="text-muted-foreground">{stockUnknownLabel}</p>}
 
       {/* ARCHIVE DE LA PARCELLE (Cueillettes, Soutirages, Ventes d'huile — filtrées par année) */}
       <div className="rounded-2xl border bg-card overflow-hidden">
@@ -1264,6 +1102,9 @@ export function RecolteOlivier({
           <ul className="divide-y">
             {filteredParcelRecords.map((r) => {
               const rType = r.recordType || "olive_harvest";
+              const row=r as unknown as Record<string,unknown>;
+              const costAliases=recordedMoneyAliases(row,"totalCharges","total");
+              const rawAliases=recordedMoneyAliases(row,"rawOliveRevenue","totalVente");
               return (
                 <li key={r.id} className="p-3.5 text-xs space-y-1.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1286,7 +1127,7 @@ export function RecolteOlivier({
                     <div className="flex items-center gap-2">
                       {rType === "olive_sale" && (
                         <span dir="ltr" className="font-black text-emerald-700 dark:text-emerald-300">
-                          +{formatDA(r.totalVente || 0)}
+                          {explicitCostNumber(r.totalVente)===null?costsUnknownLabel:`+${formatDA(r.totalVente)}`}
                         </span>
                       )}
                       {rType === "olive_harvest" && (r.netOilRecoveredL || 0) > 0 && (
@@ -1306,7 +1147,7 @@ export function RecolteOlivier({
                           </button>
                           <button
                             type="button"
-                            onClick={() => remove(parcelId, "recolte", r.id)}
+                            onClick={() => {if(!admissible(r.id)){stockError();return;}remove(parcelId, "recolte", r.id);}}
                             title={isAr ? "حذف" : "Supprimer"}
                             className="p-1 rounded-md text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition cursor-pointer"
                           >
@@ -1321,10 +1162,12 @@ export function RecolteOlivier({
                     {rType === "olive_sale" && (
                       <span dir="ltr">
                         {formatNumber(r.saleQty)}{" "}
-                        {r.oilFormat === "bidon_5l" ? "× Bidon 5L" : r.oilFormat === "bouteille_1l" ? "× Bout. 1L" : "L vrac"} @ {formatDA(r.unitPriceDA)}
+                        {r.oilFormat === "bidon_5l" ? "× Bidon 5L" : r.oilFormat === "bouteille_1l" ? "× Bout. 1L" : "L vrac"} @ {explicitCostNumber(r.unitPriceDA)===null?costsUnknownLabel:formatDA(r.unitPriceDA)}
                       </span>
                     )}
-                    {(r.totalCharges || 0) > 0 && <span dir="ltr">{isAr ? "تكاليف" : "Charges"}: {formatDA(r.totalCharges)}</span>}
+                    {costAliases.conflict ? <span>{isAr?"تكاليف تاريخية متعارضة":"Montants historiques de charges contradictoires"} · totalCharges: {String(r.totalCharges??"—")} · total: {String(r.total??"—")}</span> :
+                      costAliases.value!==null&&<span dir="ltr">{isAr?"تكاليف مسجلة":"Charges enregistrées"}: {formatDA(costAliases.value)}</span>}
+                    {rType==="olive_harvest"&&rawAliases.conflict&&<span>{isAr?"مبيعات تاريخية متعارضة":"Montants historiques de vente brute contradictoires"} · rawOliveRevenue: {String(r.rawOliveRevenue??"—")} · totalVente: {String(r.totalVente??"—")}</span>}
                   </div>
                   {r.notes && <p className="text-[11px] italic text-muted-foreground">{r.notes}</p>}
                 </li>
@@ -1343,13 +1186,13 @@ export function RecolteOlivier({
                 <ArrowRightLeft className="h-4 w-4 text-emerald-700" />
                 <span>{isAr ? "تعبئة من خزان الإينوكس" : "Soutirer / Conditionner depuis la Cuve"}</span>
               </h4>
-              <button type="button" onClick={() => setPackModalOpen(false)} className="p-1 rounded-lg hover:bg-muted">
+              <button type="button" onClick={() => {setEditingPackId(null);setPackModalOpen(false);}} className="p-1 rounded-lg hover:bg-muted">
                 <X className="h-4 w-4" />
               </button>
             </div>
             <p className="text-[11px] text-muted-foreground">
               {isAr ? "المتوفر في الخزان :" : "Disponible en Cuve Inox :"}{" "}
-              <strong dir="ltr" className="text-foreground">{oliveStats.safeCuveL.toFixed(1)} L</strong>
+              <strong dir="ltr" className="text-foreground">{stockQualified?`${oliveStats.safeCuveL.toFixed(1)} L`:stockUnknownLabel}</strong>
             </p>
             <div className="grid grid-cols-2 gap-2">
               <input type="date" dir="ltr" value={packForm.date} onChange={(e) => setPackForm({ ...packForm, date: e.target.value })} className={cls} />
@@ -1358,7 +1201,7 @@ export function RecolteOlivier({
               <input dir="ltr" inputMode="numeric" value={packForm.bouteilles1L} onChange={(e) => setPackForm({ ...packForm, bouteilles1L: e.target.value })} placeholder={isAr ? "عدد قارورات 1 لتر" : "Nb Bouteilles 1 L"} className={cls} />
             </div>
             <div className="flex justify-end gap-2 border-t pt-2.5">
-              <button type="button" onClick={() => setPackModalOpen(false)} className="rounded-lg border px-3 py-1.5 font-bold text-muted-foreground">
+              <button type="button" onClick={() => {setEditingPackId(null);setPackModalOpen(false);}} className="rounded-lg border px-3 py-1.5 font-bold text-muted-foreground">
                 {isAr ? "إلغاء" : "Annuler"}
               </button>
               <button type="button" onClick={savePackagingTransfer} className="rounded-lg bg-emerald-700 text-white px-4 py-1.5 font-black cursor-pointer">
@@ -1378,7 +1221,7 @@ export function RecolteOlivier({
                 <Droplets className="h-4 w-4" />
                 <span>{isAr ? "تسجيل بيع زيت الزيتون" : "Nouvelle vente d'huile d'olive"}</span>
               </h4>
-              <button type="button" onClick={() => setSaleModalOpen(false)} className="p-1 rounded-lg hover:bg-muted">
+              <button type="button" onClick={() => {setEditingSaleId(null);setSaleModalOpen(false);}} className="p-1 rounded-lg hover:bg-muted">
                 <X className="h-4 w-4" />
               </button>
             </div>
@@ -1386,9 +1229,9 @@ export function RecolteOlivier({
               <input type="date" dir="ltr" value={saleForm.date} onChange={(e) => setSaleForm({ ...saleForm, date: e.target.value })} className={cls} />
               <input value={saleForm.clientName} onChange={(e) => setSaleForm({ ...saleForm, clientName: e.target.value })} placeholder={isAr ? "اسم الزبون / المشتري" : "Client / Acheteur"} className={cls} />
               <select value={saleForm.format} onChange={(e) => setSaleForm({ ...saleForm, format: e.target.value as OilFormat })} className={cls}>
-                <option value="bidon_5l">{isAr ? `صفائح 5 لتر (${oliveStats.safeBidons5L})` : `Bidons 5 L (${oliveStats.safeBidons5L})`}</option>
-                <option value="bouteille_1l">{isAr ? `قارورات 1 لتر (${oliveStats.safeBouteilles1L})` : `Bouteilles 1 L (${oliveStats.safeBouteilles1L})`}</option>
-                <option value="vrac">{isAr ? `سائب من الخزان (${oliveStats.safeCuveL.toFixed(0)} لتر)` : `Vrac Cuve (${oliveStats.safeCuveL.toFixed(0)} L)`}</option>
+                <option value="bidon_5l">{isAr ? `صفائح 5 لتر (${stockQualified?oliveStats.safeBidons5L:"—"})` : `Bidons 5 L (${stockQualified?oliveStats.safeBidons5L:"—"})`}</option>
+                <option value="bouteille_1l">{isAr ? `قارورات 1 لتر (${stockQualified?oliveStats.safeBouteilles1L:"—"})` : `Bouteilles 1 L (${stockQualified?oliveStats.safeBouteilles1L:"—"})`}</option>
+                <option value="vrac">{isAr ? `سائب من الخزان (${stockQualified?oliveStats.safeCuveL.toFixed(0):"—"} لتر)` : `Vrac Cuve (${stockQualified?oliveStats.safeCuveL.toFixed(0):"—"} L)`}</option>
               </select>
               <input dir="ltr" inputMode="decimal" value={saleForm.qty} onChange={(e) => setSaleForm({ ...saleForm, qty: e.target.value })} placeholder={isAr ? "الكمية" : "Quantité"} className={cls} />
               <input dir="ltr" inputMode="decimal" value={saleForm.unitPriceDA} onChange={(e) => setSaleForm({ ...saleForm, unitPriceDA: e.target.value })} placeholder={saleForm.format === "bidon_5l" ? (isAr ? "سعر الصفيحة 5ل (دج)" : "Prix / bidon 5L (DA)") : (isAr ? "سعر اللتر (دج)" : "Prix / L (DA)")} className={cls} />
@@ -1402,7 +1245,7 @@ export function RecolteOlivier({
               )}
             </div>
             <div className="flex justify-end gap-2 border-t pt-2.5">
-              <button type="button" onClick={() => setSaleModalOpen(false)} className="rounded-lg border px-3 py-1.5 font-bold text-muted-foreground">
+              <button type="button" onClick={() => {setEditingSaleId(null);setSaleModalOpen(false);}} className="rounded-lg border px-3 py-1.5 font-bold text-muted-foreground">
                 {isAr ? "إلغاء" : "Annuler"}
               </button>
               <button type="button" onClick={saveOilSale} className="rounded-lg bg-emerald-700 text-white px-4 py-1.5 font-black cursor-pointer">
