@@ -1,3 +1,4 @@
+import { archivedTailleCharge, historicalChargeSummary, historicalAliasText, historicalCostYear, amountText } from "@/lib/legacy-operation-costs";
 import { useMemo, useState } from "react";
 import { formatDateFR, formatDA } from "@/lib/format";
 import {
@@ -349,28 +350,24 @@ export function TailleModule({ parcelId, canEdit }: { parcelId: string; canEdit:
       )}
 
       {records.length > 0 && (() => {
-        const byYear = new Map<string, number>();
+        const byYear = new Map<string, ReturnType<typeof archivedTailleCharge>[]>();
         for (const r of records) {
-          const y = (r.date || "").slice(0, 4) || "—";
-          const ch = (parseFloat(r.mainOeuvre) || 0) + (parseFloat(r.equipements) || 0);
-          byYear.set(y, (byYear.get(y) || 0) + ch);
+          const y = historicalCostYear(r.date);
+          byYear.set(y,[...(byYear.get(y)||[]),archivedTailleCharge(r)]);
         }
-        const years = [...byYear.entries()].sort((a, b) => b[0].localeCompare(a[0]));
-        const grand = records.reduce(
-          (s, r) => s + (parseFloat(r.mainOeuvre) || 0) + (parseFloat(r.equipements) || 0),
-          0,
-        );
+        const years=[...byYear.entries()].sort((a,b)=>b[0].localeCompare(a[0])).map(([y,rows])=>[y,historicalChargeSummary(rows)] as const);
+        const grand=historicalChargeSummary(records.map(r=>archivedTailleCharge(r)));
         return (
           <div className="rounded-xl border bg-primary/5 p-3 space-y-1">
             <div className="flex items-center justify-between text-sm font-semibold">
-              <span>Total global</span>
-              <span className="text-primary">{formatDA(grand, 2)}</span>
+              <span>Montants déclarés {grand.incomplete ? "— partiels / non qualifiés" : "— non justificatifs de paiement"}</span>
+              <span className="text-primary">{grand.total===null ? "Non renseigné" : formatDA(grand.total,2)}</span>
             </div>
             <ul className="space-y-0.5 text-xs">
               {years.map(([y, t]) => (
                 <li key={y} className="flex justify-between text-muted-foreground">
-                  <span>Année {y}</span>
-                  <span className="font-semibold text-foreground">{formatDA(t, 2)}</span>
+                  <span>{y==="Date non qualifiée" ? y : "Année "+y}</span>
+                  <span className="font-semibold text-foreground">{t.total===null ? "Non renseigné" : formatDA(t.total,2)}{t.incomplete ? " · non qualifié" : ""}</span>
                 </li>
               ))}
             </ul>
@@ -387,7 +384,7 @@ export function TailleModule({ parcelId, canEdit }: { parcelId: string; canEdit:
         ) : (
           <ul className="divide-y">
             {[...records].sort((a, b) => (b.date || "").localeCompare(a.date || "")).map((r) => {
-              const ch = (parseFloat(r.mainOeuvre) || 0) + (parseFloat(r.equipements) || 0);
+              const ch = archivedTailleCharge(r);
               return (
                 <li key={r.id} className="px-4 py-3 text-sm">
                   <div className="flex items-center justify-between gap-2">
@@ -395,7 +392,7 @@ export function TailleModule({ parcelId, canEdit }: { parcelId: string; canEdit:
                       {formatDateFR(r.date)} — {r.typeTaille.split("/")[0]}
                     </span>
                     <div className="flex items-center gap-1.5">
-                      <span className="font-bold text-primary">{formatDA(ch, 2)}</span>
+                      <span className="font-bold text-primary">{ch.amount===null ? "Non renseigné" : formatDA(ch.amount,2)}{ch.incomplete ? " · non qualifié" : ""}</span>
                       {canEdit && (
                         <>
                           <button
@@ -418,9 +415,10 @@ export function TailleModule({ parcelId, canEdit }: { parcelId: string; canEdit:
                       )}
                     </div>
                   </div>
+                  {ch.aliases.length>0 && <p className="text-xs text-muted-foreground">Montants bruts saisis : {historicalAliasText(ch)}</p>}
                   <div className="mt-1 flex gap-3 text-xs text-muted-foreground">
-                    <span>Main d&apos;œuvre : {formatDA(parseFloat(r.mainOeuvre) || 0)}</span>
-                    <span>Équipements : {formatDA(parseFloat(r.equipements) || 0)}</span>
+                    <span>Main d&apos;œuvre : {amountText(r.mainOeuvre)} DA (saisi)</span>
+                    <span>Équipements : {amountText(r.equipements)} DA (saisi)</span>
                   </div>
                   {r.notes && <p className="mt-1 text-xs italic text-muted-foreground">{r.notes}</p>}
                   {r.photo && <img src={r.photo} alt="" className="mt-2 h-20 rounded object-cover" />}
