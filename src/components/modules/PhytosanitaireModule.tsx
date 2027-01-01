@@ -1,11 +1,10 @@
 import { useState } from "react";
-import { Plus, Trash2, Save, History, Image as ImageIcon, Pencil, Check, X, Sparkles } from "lucide-react";
+import { Plus, Trash2, Save, History, Image as ImageIcon, Pencil, Check, X } from "lucide-react";
 import { useModuleRecords, useModuleActions } from "@/lib/modules-store";
 import { useParcelActions } from "@/lib/parcel-store";
 import { useSuppliers } from "@/lib/suppliers-store";
 import { useProducts } from "@/lib/products-store";
-import { computePhytosanitaireRecordTotal, resolveProductUnitPrice } from "@/lib/parcel-costs";
-import { parsePhytoProductQuantity } from "@/lib/stock-alerts";
+import { computePhytosanitaireRecordTotal, explicitCostNumber } from "@/lib/parcel-costs";
 import { WeatherCheck } from "./WeatherCheck";
 import { PHYTO_DATABASE } from "@/data/phytosanitaires";
 import { formatDateFR, formatDA } from "@/lib/format";
@@ -61,33 +60,9 @@ export function PhytosanitaireModule({
     0,
   );
 
-  function applyStockPricesToRecord(r: Record) {
-    const filledProducts = r.products.map((p) => {
-      const existing = parseFloat((p.price || "").replace(",", ".")) || 0;
-      if (existing > 0 || !p.product?.trim()) return p;
-      const pu = resolveProductUnitPrice(p.product, suppliers, catalogProducts);
-      if (pu <= 0) return p;
-      const vol = parseFloat((p.volume || "").replace(",", ".")) || 1000;
-      const qtyObj = parsePhytoProductQuantity({
-        product: String(p.product || ""),
-        dosage: String(p.dosage || ""),
-        volume: vol,
-      });
-      const qty = qtyObj && qtyObj.quantity > 0 ? qtyObj.quantity : 1;
-      return { ...p, price: String(Number((qty * pu).toFixed(2))) };
-    });
-    const newTotal = filledProducts.reduce(
-      (s, p) => s + (parseFloat((p.price || "").replace(",", ".")) || 0),
-      0,
-    );
-    update(parcelId, "phytosanitaire", r.id, {
-      products: filledProducts,
-      total: Number(newTotal.toFixed(2)),
-    });
-  }
-
   function saveInlineTotal(r: Record) {
-    const parsed = parseFloat(editingTotalVal.replace(/\s/g, "").replace(",", ".")) || 0;
+    const parsed = explicitCostNumber(editingTotalVal);
+    if (parsed === null) return;
     const nextProducts =
       r.products.length === 1
         ? [{ ...r.products[0], price: String(parsed) }]
@@ -235,10 +210,12 @@ export function PhytosanitaireModule({
         const byYear = new Map<string, number>();
         let grand = 0;
         let hasEstimated = false;
+        let hasIncomplete = false;
         for (const r of records) {
           const y = (r.date || "").slice(0, 4) || "—";
           const computed = computePhytosanitaireRecordTotal(r, suppliers, catalogProducts);
           if (computed.estimatedFromStock) hasEstimated = true;
+          if (computed.incomplete) hasIncomplete = true;
           byYear.set(y, (byYear.get(y) || 0) + computed.total);
           grand += computed.total;
         }
@@ -246,7 +223,7 @@ export function PhytosanitaireModule({
         return (
           <div className="rounded-xl border bg-primary/5 p-3 space-y-1">
             <div className="flex items-center justify-between text-sm font-semibold">
-              <span>Total global</span>
+              <span>{hasIncomplete ? "Sous-total incomplet" : hasEstimated ? "Total estimé" : "Montants enregistrés / calculables"}</span>
               <span className="text-primary">{formatDA(grand, 2)}</span>
             </div>
             <ul className="space-y-0.5 text-xs">
@@ -257,9 +234,10 @@ export function PhytosanitaireModule({
                 </li>
               ))}
             </ul>
+            {hasIncomplete && <p className="text-[11px] text-amber-700 dark:text-amber-400">Données ou prix manquants : ce montant n'est pas un coût complet.</p>}
             {hasEstimated && (
               <p className="text-[11px] text-amber-700 dark:text-amber-400">
-                Inclut des lignes valorisées automatiquement depuis le stock (Agrimax / Base Produits).
+                Inclut des estimations aux prix actuels du stock/catalogue, non des prix historiques prouvés.
               </p>
             )}
           </div>
@@ -317,23 +295,13 @@ export function PhytosanitaireModule({
                               ≈ stock
                             </span>
                           )}
-                          <span className="font-bold text-foreground">{formatDA(computed.total, 2)}</span>
-                          {canEdit && computed.estimatedFromStock && (
-                            <button
-                              type="button"
-                              onClick={() => applyStockPricesToRecord(r)}
-                              className="inline-flex items-center gap-1 rounded-md border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[10px] font-bold text-amber-800 hover:bg-amber-500/20 dark:text-amber-300 cursor-pointer"
-                              title="Enregistrer les prix du stock sur cette ligne"
-                            >
-                              <Sparkles className="h-3 w-3" /> Appliquer prix stock
-                            </button>
-                          )}
+                          <span className="font-bold text-foreground">{computed.incomplete ? (computed.total > 0 ? `Incomplet · ${formatDA(computed.total, 2)}` : "Incomplet") : formatDA(computed.total, 2)}</span>
                           {canEdit && (
                             <button
                               type="button"
                               onClick={() => {
                                 setEditingTotalId(r.id);
-                                setEditingTotalVal(String(computed.total || ""));
+                                setEditingTotalVal(r.total > 0 ? String(r.total) : "");
                               }}
                               className="text-muted-foreground hover:text-primary cursor-pointer"
                               title="Modifier le prix"

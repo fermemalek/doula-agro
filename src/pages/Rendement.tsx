@@ -28,6 +28,8 @@ import {
   computeFertilisationRecordTotal,
   computePhytosanitaireRecordTotal,
   computePulverisationRecordTotal,
+  sumParcelCosts,
+  validLegacyCostDate,
 } from "@/lib/parcel-costs";
 import { useTranslation } from "@/lib/i18n";
 import { formatDA, formatDateFR, formatNumber } from "@/lib/format";
@@ -353,6 +355,7 @@ function RendementContent() {
   }, [allRecoltes]);
 
   // ========== DIAGNOSTIC CONSOLIDÉ PAR BLOC D'ESPÈCE ==========
+  const unresolvedInputCosts = [...allFert,...allPulv,...allPhyto].filter(r => !validLegacyCostDate(r.date) || !parcels.some(p => p.id===r.parcelId && (p.type==="pommier"||p.type==="nectarine"||p.type==="olivier"))).length;
   const blockDiagnostics = useMemo(() => {
     const defs: Array<{
       id: SpeciesBlockId;
@@ -463,7 +466,7 @@ function RendementContent() {
 
       // 2. Coûts d'intrants exécutés / enregistrés sur les parcelles du bloc pendant la campagne
       const inBlockCampaign = (r: any) =>
-        getBlockForParcelId(r.parcelId) === def.id && isDateInCampaign(r.date, selectedCampaign, def.id);
+        validLegacyCostDate(r.date) && parcels.some(p => p.id===r.parcelId && p.type===def.id) && isDateInCampaign(r.date, selectedCampaign, def.id);
 
       // Règle Taille : uniquement l'année civile de la campagne en question (ex: 2026)
       const inBlockTailleYear = (r: any) => {
@@ -480,15 +483,15 @@ function RendementContent() {
         return String(r.date || "").slice(0, 4) === prevYear;
       };
 
-      const fertCostDA = allFert
-        .filter(inBlockCampaign)
-        .reduce((s, r) => s + computeFertilisationRecordTotal(r, suppliers, catalogProducts).total, 0);
-      const pulvCostDA = allPulv
-        .filter(inBlockCampaign)
-        .reduce((s, r) => s + computePulverisationRecordTotal(r, suppliers, catalogProducts).total, 0);
-      const phytoCostDA = allPhyto
-        .filter(inBlockCampaign)
-        .reduce((s, r) => s + computePhytosanitaireRecordTotal(r, suppliers, catalogProducts).total, 0);
+      const fertCost = sumParcelCosts(allFert.filter(inBlockCampaign).map(r => computeFertilisationRecordTotal(r, suppliers, catalogProducts)));
+      const pulvCost = sumParcelCosts(allPulv.filter(inBlockCampaign).map(r => computePulverisationRecordTotal(r, suppliers, catalogProducts)));
+      const phytoCost = sumParcelCosts(allPhyto.filter(inBlockCampaign).map(r => computePhytosanitaireRecordTotal(r, suppliers, catalogProducts)));
+      const fertCostDA = fertCost.total, pulvCostDA = pulvCost.total, phytoCostDA = phytoCost.total;
+      const costsIncomplete = fertCost.incomplete || pulvCost.incomplete || phytoCost.incomplete;
+      const costsEstimated = fertCost.estimatedFromStock || pulvCost.estimatedFromStock || phytoCost.estimatedFromStock;
+      // Un programme hebdomadaire ne prouve ni exécution ni charge effectivement payée.
+      const hasPlannedFertilisation = allFert.filter(inBlockCampaign).length > 0;
+      const costsUnqualified = costsIncomplete || costsEstimated || hasPlannedFertilisation || unresolvedInputCosts>0;
       const tailleCostDA = allTaille
         .filter(inBlockTailleYear)
         .reduce((s, r) => s + parseNum(r.mainOeuvre) + parseNum(r.equipements), 0);
@@ -501,18 +504,18 @@ function RendementContent() {
 
       const totalBlockCostDA =
         harvestChargesDA + fertCostDA + pulvCostDA + phytoCostDA + tailleCostDA + amendCostDA + manualOtherFeesDA;
-      const netBlockResultDA = netSalesDA - totalBlockCostDA;
+      const netBlockResultDA = costsUnqualified ? null : netSalesDA - totalBlockCostDA;
 
       // Rendement agronomique (UNIQUEMENT sur production propre)
       const tonsPerHa = surfaceHa > 0 ? productionKg / 1000 / surfaceHa : 0;
       const kgPerTree = treeCount > 0 ? productionKg / treeCount : 0;
-      const costPerUnitDA = def.isOlive
+      const costPerUnitDA = costsUnqualified ? null : def.isOlive
         ? oilProducedL > 0
           ? totalBlockCostDA / oilProducedL
-          : 0
+          : null
         : productionKg > 0
           ? totalBlockCostDA / productionKg
-          : 0;
+          : null;
 
       return {
         ...def,
@@ -531,6 +534,7 @@ function RendementContent() {
         fertCostDA,
         pulvCostDA,
         phytoCostDA,
+        fertCost, pulvCost, phytoCost, costsIncomplete, costsEstimated, costsUnqualified,
         tailleCostDA,
         amendCostDA,
         tailleAmendCostDA: tailleCostDA + amendCostDA,
@@ -545,6 +549,7 @@ function RendementContent() {
   }, [
     parcels,
     uniqueRecoltes,
+    unresolvedInputCosts,
     allFert,
     allPulv,
     allPhyto,
@@ -610,9 +615,10 @@ function RendementContent() {
       totalSurfaceHa += b.surfaceHa;
     }
 
-    const totalNetProfitDA = totalNetSalesDA - totalFarmCostDA;
-    const marginPerKg = totalFruitKg > 0 ? totalNetProfitDA / totalFruitKg : 0;
-    const marginPerHa = totalSurfaceHa > 0 ? totalNetProfitDA / totalSurfaceHa : 0;
+    const costsUnqualified = visibleBlocks.some(b => b.costsUnqualified);
+    const totalNetProfitDA = costsUnqualified ? null : totalNetSalesDA - totalFarmCostDA;
+    const marginPerKg = selectedBlock!=="all" && selectedBlock!=="olivier" && totalNetProfitDA !== null && totalFruitKg > 0 ? totalNetProfitDA / totalFruitKg : null;
+    const marginPerHa = null; // Surfaces et périmètres historiques non entièrement rapprochés; ne pas diviser par une surface imputée.
 
     return {
       totalFruitKg,
@@ -621,6 +627,7 @@ function RendementContent() {
       totalCuveL,
       totalNetSalesDA,
       totalFarmCostDA,
+      costsUnqualified,
       totalNetProfitDA,
       marginPerKg,
       marginPerHa,
@@ -749,6 +756,7 @@ function RendementContent() {
       ) : (
         <>
 
+          {unresolvedInputCosts>0 && <p role="status" className="rounded border border-amber-500/30 p-2 text-xs">{isAr ? `عمليات مدخلات غير مخصصة أو تاريخ غير مؤكد : ${unresolvedInputCosts}` : `${unresolvedInputCosts} ligne(s) d’intrants à rapprocher : parcelle ou date non confirmée, non imputées au résultat.`}</p>}
           {/* 4 KPI GLOBAUX FERME */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             <div className="rounded-2xl border bg-card p-3.5 shadow-xs space-y-1">
@@ -785,7 +793,7 @@ function RendementContent() {
             <div className="rounded-2xl border border-amber-500/30 bg-amber-500/5 p-3.5 shadow-xs space-y-1">
               <span className="text-[10px] font-black uppercase text-amber-800 dark:text-amber-300 flex items-center gap-1">
                 <Wallet className="h-3.5 w-3.5" />
-                <span>{isAr ? "التكلفة الإجمالية للمزرعة" : "Coût Total Ferme (DA)"}</span>
+                <span>{globalKpis.costsUnqualified ? (isAr ? "تكلفة جزئية / تقديرية" : "Coûts partiels / estimés ou programmés (DA)") : (isAr ? "التكاليف المسجلة" : "Charges saisies (DA)")}</span>
               </span>
               <p dir="ltr" className="text-lg font-black text-amber-800 dark:text-amber-300">
                 {formatDA(globalKpis.totalFarmCostDA, 0)}
@@ -798,19 +806,19 @@ function RendementContent() {
             <div className="rounded-2xl border-2 border-emerald-500/40 bg-emerald-500/10 p-3.5 shadow-xs space-y-1">
               <span className="text-[10px] font-black uppercase text-emerald-800 dark:text-emerald-300 flex items-center gap-1">
                 <TrendingUp className="h-3.5 w-3.5" />
-                <span>{isAr ? "الربح الصافي الحقيقي للمزرعة" : "Bénéfice Net Réel Ferme"}</span>
+                <span>{isAr ? "النتيجة حسب التكاليف المسجلة" : "Résultat indicatif sur charges saisies"}</span>
               </span>
               <p
                 dir="ltr"
-                className={`text-lg font-black ${globalKpis.totalNetProfitDA >= 0
+                className={`text-lg font-black ${globalKpis.totalNetProfitDA === null ? "text-muted-foreground" : globalKpis.totalNetProfitDA >= 0
                     ? "text-emerald-700 dark:text-emerald-300"
                     : "text-destructive"
                   }`}
               >
-                {formatDA(globalKpis.totalNetProfitDA, 0)}
+                {globalKpis.totalNetProfitDA === null ? (isAr ? "غير مكتمل" : "Incomplet") : formatDA(globalKpis.totalNetProfitDA, 0)}
               </p>
               <p dir="ltr" className="text-[10px] font-bold text-emerald-800/80 dark:text-emerald-200/80">
-                {formatDA(globalKpis.marginPerKg, 1)}/kg · {formatDA(globalKpis.marginPerHa, 0)}/ha
+                {globalKpis.marginPerKg === null ? "—" : `${formatDA(globalKpis.marginPerKg, 1)}/kg`} · {globalKpis.marginPerHa === null ? "—" : `${formatDA(globalKpis.marginPerHa, 0)}/ha`}
               </p>
             </div>
           </div>
@@ -859,12 +867,12 @@ function RendementContent() {
                       </span>
                       <span
                         dir="ltr"
-                        className={`rounded-xl px-3 py-1 text-xs font-black ${b.netBlockResultDA >= 0
+                        className={`rounded-xl px-3 py-1 text-xs font-black ${b.netBlockResultDA === null ? "bg-muted text-muted-foreground" : b.netBlockResultDA >= 0
                             ? "bg-emerald-500/15 text-emerald-800 dark:text-emerald-200"
                             : "bg-destructive/15 text-destructive"
                           }`}
                       >
-                        {isAr ? "الصافي :" : "Net :"} {formatDA(b.netBlockResultDA, 0)}
+                        {isAr ? "الصافي :" : "Net :"} {b.netBlockResultDA === null ? (isAr ? "غير مكتمل" : "Incomplet") : formatDA(b.netBlockResultDA, 0)}
                       </span>
                     </div>
                   </div>
@@ -901,9 +909,9 @@ function RendementContent() {
                         </span>
                       </div>
                       <div className="flex justify-between font-bold">
-                        <span>{isAr ? "تكلفة الإنتاج الحقيقية" : "Coût de revient réel"}</span>
+                        <span>{isAr ? "التكاليف المسجلة / وحدة" : "Charges enregistrées / unité"}</span>
                         <span dir="ltr">
-                          {formatDA(b.costPerUnitDA, 1)}/{b.isOlive ? "L" : "kg"}
+                          {b.costPerUnitDA === null ? (isAr ? "غير مكتمل" : "Non calculable") : `${formatDA(b.costPerUnitDA, 1)}/${b.isOlive ? "L" : "kg"}`}
                         </span>
                       </div>
                     </div>
@@ -918,21 +926,21 @@ function RendementContent() {
                           <Droplets className="h-3 w-3 text-emerald-600" />
                           {isAr ? "التسميد عبر الري" : "Engrais Irrigation (Fertigation)"}
                         </span>
-                        <strong dir="ltr">{formatDA(b.fertCostDA, 0)}</strong>
+                        <strong dir="ltr">{b.fertCost.incomplete ? (isAr ? "جزئي " : "Partiel ") : b.fertCost.estimatedFromStock ? "≈ " : ""}{formatDA(b.fertCostDA, 0)}</strong>
                       </div>
                       <div className="flex justify-between">
                         <span className="flex items-center gap-1">
                           <SprayCan className="h-3 w-3 text-sky-600" />
                           {isAr ? "التسميد الورقي" : "Pulvérisation Foliaire"}
                         </span>
-                        <strong dir="ltr">{formatDA(b.pulvCostDA, 0)}</strong>
+                        <strong dir="ltr">{b.pulvCost.incomplete ? (isAr ? "جزئي " : "Partiel ") : b.pulvCost.estimatedFromStock ? "≈ " : ""}{formatDA(b.pulvCostDA, 0)}</strong>
                       </div>
                       <div className="flex justify-between">
                         <span className="flex items-center gap-1">
                           <FlaskConical className="h-3 w-3 text-amber-600" />
                           {isAr ? "المعاملات الوقائية (مبيدات)" : "Traitements Phytosanitaires"}
                         </span>
-                        <strong dir="ltr">{formatDA(b.phytoCostDA, 0)}</strong>
+                        <strong dir="ltr">{b.phytoCost.incomplete ? (isAr ? "جزئي " : "Partiel ") : b.phytoCost.estimatedFromStock ? "≈ " : ""}{formatDA(b.phytoCostDA, 0)}</strong>
                       </div>
                       <div className="flex justify-between">
                         <span className="flex items-center gap-1">
@@ -981,7 +989,7 @@ function RendementContent() {
                       </div>
 
                       <div className="flex justify-between font-black border-t pt-1 text-amber-800 dark:text-amber-300">
-                        <span>{isAr ? "إجمالي تكاليف الكتلة" : "Total coûts du bloc"}</span>
+                        <span>{b.costsUnqualified ? (isAr ? "تكلفة جزئية / تقديرية" : "Sous-total partiel / estimé ou programmé") : (isAr ? "التكاليف المسجلة" : "Charges saisies (provenance à rapprocher)")}</span>
                         <span dir="ltr">{formatDA(b.totalBlockCostDA, 0)}</span>
                       </div>
                     </div>
