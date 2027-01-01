@@ -530,6 +530,12 @@ export async function replaceOlderHistoricalRecosForSpecies({
 }): Promise<string[]> {
   const targetParcelIds = new Set(targetParcels.map((p) => p.id));
   const replacedRecoIds: string[] = [];
+  const validCivilDate = (value: unknown): value is string => typeof value==="string" && /^\d{4}-\d{2}-\d{2}$/.test(value) &&
+    Number.isFinite(Date.parse(value+"T12:00:00Z")) &&
+    new Date(value+"T12:00:00Z").toISOString().slice(0,10)===value;
+  // This exported function can be called independently: an invalid replacement date
+  // must never qualify an older row for mutation.
+  if (!validCivilDate(recoDate)) return replacedRecoIds;
 
   try {
     const { data: allRecos, error } = await (supabase as any)
@@ -541,14 +547,18 @@ export async function replaceOlderHistoricalRecosForSpecies({
 
     for (const r of allRecos) {
       const pPayload = (r.payload || {}) as any;
-      const rDate = pPayload.program?.date || pPayload.date || r.created_at?.slice(0, 10) || "";
+      // Creation time is not evidence of the programme date, including old rows.
+      const declaredDates=[pPayload.program?.date,pPayload.date].filter(d=>d!==undefined && d!==null && d!=="");
+      if (declaredDates.length===0 || declaredDates.some(d=>!validCivilDate(d)) || new Set(declaredDates).size!==1) continue;
+      const rDate=declaredDates[0] as string;
 
-      // Seulement les recos antérieures ou égales à aujourd'hui
-      if (rDate && rDate <= recoDate) {
+      // Seulement les recommandations avec date déclarée antérieure ou égale.
+      if (rDate <= recoDate) {
         const rParcelIds: string[] = Array.isArray(r.parcel_ids) ? r.parcel_ids : [];
-        const hasOverlap = rParcelIds.some((pId) => targetParcelIds.has(pId));
+        // A recommendation sharing only some targets must remain intact.
+        const fullyCovered = rParcelIds.length > 0 && rParcelIds.every((pId) => targetParcelIds.has(pId));
 
-        if (hasOverlap) {
+        if (fullyCovered) {
           // Vérifier si cette reco ne concerne QUE ces espèces/parcelles ou partagées
           replacedRecoIds.push(r.id);
 
@@ -607,6 +617,7 @@ export async function validateRecommendationAndPurchases({
   options?: {
     supplierName?: string;
     markAsExecutedIfPast?: boolean;
+    /** @deprecated Blocking DAR results cannot be overridden. Retained for compatibility only. */
     forceBypassDAR?: boolean;
     scheduledDates?: string[];
     customStartHour?: string;          // Heure de commencement confirmée par l'utilisateur (ex: "06:30", "07:00", "15:00")
@@ -616,10 +627,32 @@ export async function validateRecommendationAndPurchases({
 }): Promise<ValidateRecoResult> {
   const payload = (reco.payload ?? {}) as any;
   const program = payload.program || {};
-  const recoDate = program?.date || reco.created_at?.slice(0, 10) || new Date().toISOString().slice(0, 10);
+  const validCivilDate = (value: unknown): value is string => typeof value==="string" && /^\d{4}-\d{2}-\d{2}$/.test(value) &&
+    Number.isFinite(Date.parse(value+"T12:00:00Z")) &&
+    new Date(value+"T12:00:00Z").toISOString().slice(0,10)===value;
+  // A recommendation creation timestamp is not an application-program date.
+  const declaredDates = [program?.date, payload?.date].filter(d=>d!==undefined && d!==null && d!=="");
+  if (declaredDates.length===0 || declaredDates.some(d=>!validCivilDate(d)) || new Set(declaredDates).size!==1) {
+    throw new Error("Date du programme absente, invalide ou contradictoire.");
+  }
+  const recoDate = declaredDates[0] as string;
   const targetParcels = getTargetParcelsForReco(reco, parcels);
   const todayStr = new Date().toISOString().slice(0, 10);
   const isPast = recoDate < todayStr;
+  if (options.markAsExecutedIfPast && !isPast) throw new Error("Exécution historique réservée aux dates passées.");
+  // Fertigation slots are still constructed after existing legacy mutations.
+  // Refuse historical execution until the whole dated schedule is qualified before writing.
+  if (options.markAsExecutedIfPast && reco.kind==="fertilisation" &&
+      (payload.method==="irrigation" || program.kind==="irrigation")) {
+    throw new Error("Exécution historique fertigation à rapprocher : créneaux complets non qualifiés avant écriture.");
+  }
+  if (options.customStartHour !== undefined && options.customStartHour !== "" &&
+      !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(options.customStartHour)) {
+    throw new Error("Heure de commencement invalide (HH:mm).");
+  }
+  if (options.scheduledDates && options.scheduledDates.some(d=>!validCivilDate(d))) {
+    throw new Error("Date de passage invalide.");
+  }
 
   // Démarrage officiel à J+1
   const plannedStartDate = addDaysDate(recoDate, 1);
@@ -763,9 +796,14 @@ export async function validateRecommendationAndPurchases({
     finalFoliarDate = scheduledFoliarDate;
   }
 
-  // 1. Contrôles de sécurité réglementaire (DAR)
+  // Never mark a computed future foliar/phyto passage as already executed.
+  if (options.markAsExecutedIfPast && [finalPhytoDate, finalFoliarDate].some(d=>d!==undefined && d>=todayStr)) {
+    throw new Error("Passage historique non terminé ou futur.");
+  }
+
+  // 1. Contrôles de sécurité réglementaire (DAR) : no override on a blocking result.
   const darCheck = checkDARCompliance(reco, targetParcels, finalPhytoDate ?? plannedStartDate);
-  if (!darCheck.isCompliant && !options.forceBypassDAR) {
+  if (!darCheck.isCompliant) {
     throw new Error(
       `Validation bloquée pour non-respect du DAR :\n${darCheck.blockingErrors.join("\n")}`
     );

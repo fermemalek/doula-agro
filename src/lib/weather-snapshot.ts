@@ -12,6 +12,8 @@ export type WeatherSnapshot = {
   humidity: number | null;
   description: string | null;
   captured_at: string;
+  /** Provider observation time; legacy snapshots lack this field. */
+  observed_at?: string | null;
   source: "openweather";
 };
 
@@ -24,6 +26,7 @@ export async function captureWeatherSnapshot(): Promise<WeatherSnapshot> {
     humidity: null,
     description: null,
     captured_at: new Date().toISOString(),
+    observed_at: null,
     source: "openweather",
   };
   try {
@@ -36,14 +39,19 @@ export async function captureWeatherSnapshot(): Promise<WeatherSnapshot> {
     clearTimeout(t);
     if (!res.ok) return fallback;
     const j = await res.json();
-    const wind = j.wind?.speed ?? null;
+    if (typeof j?.dt !== "number" || !Number.isFinite(j.dt) ||
+        j.dt <= 0 || j.dt * 1000 > Date.now() || !Number.isFinite(new Date(j.dt*1000).getTime())) {
+      return fallback;
+    }
+    const wind = typeof j.wind?.speed === "number" && Number.isFinite(j.wind.speed) && j.wind.speed>=0 ? j.wind.speed : null;
     return {
-      temp_c: typeof j.main?.temp === "number" ? Math.round(j.main.temp * 10) / 10 : null,
+      temp_c: typeof j.main?.temp === "number" && Number.isFinite(j.main.temp) ? Math.round(j.main.temp * 10) / 10 : null,
       wind_ms: typeof wind === "number" ? wind : null,
       wind_kmh: typeof wind === "number" ? Math.round(wind * 3.6) : null,
-      humidity: typeof j.main?.humidity === "number" ? j.main.humidity : null,
+      humidity: typeof j.main?.humidity === "number" && Number.isFinite(j.main.humidity) && j.main.humidity>=0 && j.main.humidity<=100 ? j.main.humidity : null,
       description: j.weather?.[0]?.description ?? null,
       captured_at: new Date().toISOString(),
+      observed_at: new Date(j.dt*1000).toISOString(),
       source: "openweather",
     };
   } catch {
