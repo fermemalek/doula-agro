@@ -30,6 +30,7 @@ import {
   type FrigoPurchaseEntry,
   type FrigoRoomCode,
 } from "@/lib/frigo-negoce-store";
+import { guardFrigoExit, guardFrigoEntry, frigoEntryHasExitRisk, isExplicitFrigoRoom, strictFrigoInput, validFrigoCampaign } from "@/lib/frigo-negoce-exit-guard";
 import { FrigoBuildingPlan, type RoomSummary } from "./FrigoBuildingPlan";
 import { FrigoRoomDetailModal } from "./FrigoRoomDetailModal";
 
@@ -74,8 +75,6 @@ export function ChambreFroideNegoceSection({ selectedCampaign, isAr }: Props) {
   }
 
   const [selectedRoomCode, setSelectedRoomCode] = useState<FrigoRoomCode | null>(null);
-
-  const effectiveCampaign = selectedCampaign === "all" ? "2026" : selectedCampaign;
 
   // Filtrage par campagne
   const campaignEntries = useMemo(
@@ -203,10 +202,10 @@ export function ChambreFroideNegoceSection({ selectedCampaign, isAr }: Props) {
   const [entryFormOpen, setEntryFormOpen] = useState(false);
   const [editingEntryId, setEditingEntryId] = useState<string | null>(null);
   const [ef, setEf] = useState({
-    date: new Date().toISOString().slice(0, 10),
+    date: "",
     fermierFournisseur: "",
     chambre: "grande" as FrigoChambreId,
-    roomCode: "G1" as FrigoRoomCode,
+    roomCode: "" as FrigoRoomCode | "",
     nbCajous: "",
     poidsNetKg: "",
     poidsNetArrondiKg: "",
@@ -217,12 +216,12 @@ export function ChambreFroideNegoceSection({ selectedCampaign, isAr }: Props) {
   });
 
   function openNewEntry(chambre: FrigoChambreId = "grande", roomCode?: FrigoRoomCode) {
-    const resolvedCode: FrigoRoomCode = roomCode || (chambre === "petite" ? "CH-01" : "G1");
+    const resolvedCode = isExplicitFrigoRoom(roomCode) ? roomCode : "";
     setEditingEntryId(null);
     setEf({
-      date: new Date().toISOString().slice(0, 10),
+      date: "",
       fermierFournisseur: "",
-      chambre: roomCodeToChambre(resolvedCode),
+      chambre: resolvedCode ? roomCodeToChambre(resolvedCode) : chambre,
       roomCode: resolvedCode,
       nbCajous: "",
       poidsNetKg: "",
@@ -236,7 +235,7 @@ export function ChambreFroideNegoceSection({ selectedCampaign, isAr }: Props) {
   }
 
   function openEditEntry(e: FrigoPurchaseEntry) {
-    const resolvedCode = resolveRoomCode(e);
+    const resolvedCode = isExplicitFrigoRoom(e.roomCode) && e.chambre===roomCodeToChambre(e.roomCode) ? e.roomCode : "";
     setEditingEntryId(e.id);
     setEf({
       date: e.date,
@@ -255,47 +254,60 @@ export function ChambreFroideNegoceSection({ selectedCampaign, isAr }: Props) {
   }
 
   function updateEntryField(patch: Partial<typeof ef>) {
-    setEf((prev) => {
-      const next = { ...prev, ...patch };
-      if (!next.manualTotalOverride) {
-        const arrondi = parseNum(next.poidsNetArrondiKg) || parseNum(next.poidsNetKg);
-        const prix = parseNum(next.prixAchatKg);
-        if (arrondi > 0 && prix > 0) {
-          next.totalPayementDA = String(Number((arrondi * prix).toFixed(2)));
-        }
+    setEf(prev => {
+      const next = {...prev,...patch};
+      if (["poidsNetKg","poidsNetArrondiKg","prixAchatKg"].some(k=>
+        Object.hasOwn(patch,k)&&next[k as keyof typeof ef]!==prev[k as keyof typeof ef])) {
+        next.totalPayementDA="";
+        next.manualTotalOverride=false;
       }
       return next;
     });
   }
 
+  const editingEntry = entries.find(e=>e.id===editingEntryId);
+  const editingPhysicalLocked = !!editingEntry && (frigoEntryHasExitRisk(editingEntry,entries,exits)||!guardFrigoEntry(editingEntry).ok);
   function handleSaveEntry() {
+    if(editingEntryId && editingPhysicalLocked){
+      if(!saveOrReport(updateEntry(editingEntryId,{notes:ef.notes.trim()||undefined}),{action:"annotateEntry",id:editingEntryId,notes:ef.notes}))return;
+      toast.success(isAr ? "تم حفظ الملاحظة فقط" : "Note enregistrée, stock inchangé.");
+      setEntryFormOpen(false);setEditingEntryId(null);return;
+    }
     const fermier = ef.fermierFournisseur.trim();
-    const poidsNet = parseNum(ef.poidsNetKg);
-    const poidsArrondi = parseNum(ef.poidsNetArrondiKg) || poidsNet;
-    const prix = parseNum(ef.prixAchatKg);
-    const totalPay = parseNum(ef.totalPayementDA) || Number((poidsArrondi * prix).toFixed(2));
-    if (!fermier || poidsNet <= 0) {
-      toast.error(isAr ? "يرجى إدخال اسم المزارع والوزن الصافي" : "Veuillez saisir le nom du fermier et le poids net.");
+    const poidsNet = strictFrigoInput(ef.poidsNetKg,3);
+    const poidsArrondi = strictFrigoInput(ef.poidsNetArrondiKg,3);
+    const prix = strictFrigoInput(ef.prixAchatKg,2);
+    const totalPay = strictFrigoInput(ef.totalPayementDA,2);
+    const crates = strictFrigoInput(ef.nbCajous,0);
+    if(!validFrigoCampaign(selectedCampaign)||!isExplicitFrigoRoom(ef.roomCode)||
+       (editingEntryId&&editingEntry?.campaign!==selectedCampaign)||
+       poidsNet===null||poidsArrondi===null||prix===null||totalPay===null||crates===null||!ef.manualTotalOverride){
+      toast.error(isAr ? "أدخل الموسم والغرفة والقياسات والسعر والمبلغ الفعلي صراحة." : "Choisissez la campagne et la chambre, saisissez les mesures, le prix et le montant réellement déclaré.");
       return;
     }
     const payload: Omit<FrigoPurchaseEntry, "id"> = {
-      campaign: effectiveCampaign,
-      date: ef.date || new Date().toISOString().slice(0, 10),
+      campaign: selectedCampaign,
+      date: ef.date,
       fermierFournisseur: fermier,
       chambre: roomCodeToChambre(ef.roomCode),
       roomCode: ef.roomCode,
-      nbCajous: parseNum(ef.nbCajous),
+      nbCajous: crates,
       poidsNetKg: poidsNet,
       poidsNetArrondiKg: poidsArrondi,
       prixAchatKg: prix,
       totalPayementDA: totalPay,
       notes: ef.notes.trim() || undefined,
     };
+    const physical = guardFrigoEntry(payload);
+    if(!physical.ok){
+      toast.error(isAr ? "الدفعة غير مؤكدة: تحقق من التاريخ والمورد والقياسات." : "Lot non qualifié : vérifiez date, provenance et mesures ("+physical.reason+").");
+      return;
+    }
     if (editingEntryId) {
       if(!saveOrReport(updateEntry(editingEntryId, payload),{action:"updateEntry",id:editingEntryId,draft:ef}))return;
       toast.success(isAr ? "تم تحديث الدفعة بنجاح" : "Lot chambre froide mis à jour.");
     } else {
-      if(!saveOrReport(addEntry(payload),{action:"addEntry",campaign:effectiveCampaign,draft:ef}))return;
+      if(!saveOrReport(addEntry(payload),{action:"addEntry",campaign:selectedCampaign,draft:ef}))return;
       toast.success(isAr ? "تمت إضافة الدفعة إلى غرفة التبريد" : "Achat ajouté à la chambre froide.");
     }
     setEntryFormOpen(false);
@@ -305,9 +317,10 @@ export function ChambreFroideNegoceSection({ selectedCampaign, isAr }: Props) {
   // Formulaire Sortie / Vente depuis Chambre Froide
   const [exitFormOpen, setExitFormOpen] = useState(false);
   const [xf, setXf] = useState({
-    date: new Date().toISOString().slice(0, 10),
+    date: "",
     chambre: "grande" as FrigoChambreId,
     roomCode: "G1" as FrigoRoomCode,
+    sourceEntryId: "",
     destination: "mandataire" as "mandataire" | "direct",
     clientOuMandataire: "",
     numeroBordereau: "",
@@ -324,50 +337,67 @@ export function ChambreFroideNegoceSection({ selectedCampaign, isAr }: Props) {
       ...prev,
       chambre: roomCodeToChambre(roomCode),
       roomCode,
+      sourceEntryId: "",
     }));
     setExitFormOpen(true);
   }
 
-  const previewExitBrut = parseNum(xf.poidsSortiKg) * parseNum(xf.prixVenteKg);
-  const previewExitNet = Math.max(0, previewExitBrut - parseNum(xf.deductionsDA));
-  const previewExitMargin = stats.seuilRentabiliteKg === null ? null : previewExitNet - parseNum(xf.poidsSortiKg) * stats.seuilRentabiliteKg;
+  const selectedRoomLots = campaignEntries.filter(e =>
+    selectedCampaign !== "all" && e.campaign === selectedCampaign &&
+    isExplicitFrigoRoom(e.roomCode) && e.roomCode === xf.roomCode &&
+    e.chambre === roomCodeToChambre(e.roomCode));
+  const exitKg = strictFrigoInput(xf.poidsSortiKg, 3);
+  const exitCajous = strictFrigoInput(xf.nbCajousSortis, 0);
+  const exitPrice = strictFrigoInput(xf.prixVenteKg, 2);
+  const exitDeduction = strictFrigoInput(xf.deductionsDA, 2);
+  const previewExitBrut = exitKg !== null && exitPrice !== null ? Number((exitKg * exitPrice).toFixed(2)) : null;
+  const previewExitNet = previewExitBrut !== null && exitDeduction !== null && exitDeduction <= previewExitBrut
+    ? Number((previewExitBrut - exitDeduction).toFixed(2)) : null;
+  const previewExitMargin = previewExitNet === null || exitKg === null || stats.seuilRentabiliteKg === null
+    ? null : previewExitNet - exitKg * stats.seuilRentabiliteKg;
 
   function handleSaveExit() {
-    const kg = parseNum(xf.poidsSortiKg);
-    const cajous = parseNum(xf.nbCajousSortis);
-    if (kg <= 0 && cajous <= 0) {
-      toast.error(isAr ? "يرجى إدخال الوزن أو عدد الصناديق المخرجة" : "Veuillez saisir le poids ou le nombre de cajous sortis.");
+    if(!validFrigoCampaign(selectedCampaign)||!isExplicitFrigoRoom(xf.roomCode)||!xf.sourceEntryId){
+      toast.error(isAr ? "اختر الموسم والغرفة والدفعة المصدر صراحة." : "Choisissez explicitement la campagne, la chambre et le lot source.");
       return;
     }
-    const prix = parseNum(xf.prixVenteKg);
-    const brut = Number((kg * prix).toFixed(2));
-    const ded = parseNum(xf.deductionsDA);
-    const net = Number(Math.max(0, brut - ded).toFixed(2));
-    const saved = addExit({
-      campaign: effectiveCampaign,
-      date: xf.date || new Date().toISOString().slice(0, 10),
+    if(exitKg===null||exitCajous===null||exitPrice===null||exitDeduction===null||previewExitBrut===null||previewExitNet===null){
+      toast.error(isAr ? "أدخل الوزن وعدد الصناديق والسعر والمصاريف المقاسة؛ اكتب صفرًا إذا كانت المصاريف معدومة." : "Saisissez poids, cajous, prix et frais constatés ; utilisez zéro uniquement s’il est déclaré.");
+      return;
+    }
+    const payload = {
+      campaign: selectedCampaign,
+      date: xf.date,
       chambre: roomCodeToChambre(xf.roomCode),
       roomCode: xf.roomCode,
+      sourceEntryId: xf.sourceEntryId,
       destination: xf.destination,
       clientOuMandataire:
         xf.clientOuMandataire.trim() ||
         (xf.destination === "mandataire" ? (isAr ? "وكيل السوق" : "Mandataire") : isAr ? "بيع مباشر" : "Client direct"),
       numeroBordereau: xf.numeroBordereau.trim() || undefined,
-      nbCajousSortis: cajous,
-      poidsSortiKg: kg,
-      prixVenteKg: prix,
-      montantBrutDA: brut,
-      deductionsDA: ded,
-      montantNetDA: net,
+      nbCajousSortis: exitCajous,
+      poidsSortiKg: exitKg,
+      prixVenteKg: exitPrice,
+      montantBrutDA: previewExitBrut,
+      deductionsDA: exitDeduction,
+      montantNetDA: previewExitNet,
       paymentStatus: xf.paymentStatus,
       notes: xf.notes.trim() || undefined,
-    });
-    if(!saveOrReport(saved,{action:"addExit",campaign:effectiveCampaign,draft:xf}))return;
+    };
+    const verdict = guardFrigoExit(entries, exits, payload);
+    if(!verdict.ok){
+      toast.error(isAr ? "الخروج مرفوض: المخزون أو الدفعة أو التاريخ أو القياسات غير مؤكدة." : "Sortie bloquée : stock du lot, historique, date ou mesures non qualifiés ("+verdict.reason+").");
+      return;
+    }
+    const saved = addExit(payload);
+    if(!saveOrReport(saved,{action:"addExit",campaign:selectedCampaign,draft:xf}))return;
     setExitFormOpen(false);
     setXf({
-      date: new Date().toISOString().slice(0, 10),
+      date: "",
       chambre: "grande",
       roomCode: "G1",
+      sourceEntryId: "",
       destination: "mandataire",
       clientOuMandataire: "",
       numeroBordereau: "",
@@ -471,15 +501,16 @@ export function ChambreFroideNegoceSection({ selectedCampaign, isAr }: Props) {
                         type="button"
                         onClick={() => openEditEntry(e)}
                         className="p-1 rounded text-muted-foreground hover:text-primary cursor-pointer"
-                        title={isAr ? "تعديل" : "Modifier"}
+                        title={(frigoEntryHasExitRisk(e,entries,exits)||!guardFrigoEntry(e).ok) ? (isAr ? "تعديل الملاحظة فقط" : "Modifier seulement la note") : isAr ? "تعديل" : "Modifier"}
                       >
                         <Pencil className="h-3.5 w-3.5" />
                       </button>
                       <button
                         type="button"
+                        disabled={(frigoEntryHasExitRisk(e,entries,exits)||!guardFrigoEntry(e).ok)}
                         onClick={() => saveOrReport(removeEntry(e.id),{action:"removeEntry",id:e.id})}
                         className="p-1 rounded text-muted-foreground hover:text-destructive cursor-pointer"
-                        title={isAr ? "حذف" : "Supprimer"}
+                        title={(frigoEntryHasExitRisk(e,entries,exits)||!guardFrigoEntry(e).ok) ? (isAr ? "دفعة مرتبطة بخروج؛ يلزم تصحيح موثق" : "Lot lié ou non qualifié : correction tracée requise") : isAr ? "حذف" : "Supprimer"}
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                       </button>
@@ -586,7 +617,7 @@ export function ChambreFroideNegoceSection({ selectedCampaign, isAr }: Props) {
         <div className="rounded-2xl border bg-card p-3.5 shadow-xs space-y-1">
           <span className="text-[10px] font-black uppercase text-muted-foreground flex items-center gap-1">
             <Package className="h-3.5 w-3.5 text-sky-600" />
-            <span>{isAr ? "إجمالي المخزون / المتبقي" : "Total Entré & Stock Restant"}</span>
+            <span>{isAr ? "الإجمالي والمتبقي تقديريان" : "Total entré & restant indicatifs"}</span>
           </span>
           <p dir="ltr" className="text-lg font-black text-foreground">
             {formatNumber(stats.totalPoidsNetKg, 0)} kg{" "}
@@ -598,6 +629,7 @@ export function ChambreFroideNegoceSection({ selectedCampaign, isAr }: Props) {
             ❄️ {isAr ? "المتبقي :" : "Restant :"} {formatNumber(stats.stockRestantKg, 0)} kg ·{" "}
             {formatNumber(stats.stockRestantCajous, 0)} c.
           </p>
+          <p className="text-[10px] text-muted-foreground">{isAr ? "المجاميع التاريخية ليست إثباتًا للتوفر. الخروج يتحقق حسب الدفعة المحددة." : "Totaux historiques indicatifs ; disponibilité contrôlée séparément par lot source."}</p>
         </div>
 
         <div className="rounded-2xl border border-blue-500/30 bg-blue-500/5 p-3.5 shadow-xs space-y-1">
@@ -664,7 +696,11 @@ export function ChambreFroideNegoceSection({ selectedCampaign, isAr }: Props) {
               <X className="h-4 w-4" />
             </button>
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+          {editingPhysicalLocked ? <div role="status" className="space-y-2">
+            <p>{isAr ? "لا يمكن تعديل الدفعة المادية بسبب خروج مرتبط أو تاريخ غير منسوب. الملاحظة فقط قابلة للتعديل." : "Lot physique lié, non qualifié ou concerné par une sortie historique non attribuée : correction tracée requise. Seule la note est modifiable."}</p>
+            <label htmlFor="frigo-entry-note">{isAr ? "ملاحظة إدارية" : "Note administrative"}</label>
+            <textarea id="frigo-entry-note" value={ef.notes} onChange={e=>setEf({...ef,notes:e.target.value})} className={inputCls}/>
+          </div> : <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
             <div>
               <label className="text-[10px] font-bold uppercase text-muted-foreground block mb-0.5">
                 {isAr ? "الغرفة" : "Chambre froide"}
@@ -672,11 +708,12 @@ export function ChambreFroideNegoceSection({ selectedCampaign, isAr }: Props) {
               <select
                 value={ef.roomCode}
                 onChange={(e) => {
-                  const code = e.target.value as FrigoRoomCode;
-                  updateEntryField({ roomCode: code, chambre: roomCodeToChambre(code) });
+                  const code = e.target.value;
+                  updateEntryField(isExplicitFrigoRoom(code)?{ roomCode: code, chambre: roomCodeToChambre(code) }:{roomCode:""});
                 }}
                 className={inputCls}
               >
+                <option value="">{isAr ? "اختر غرفة محددة" : "Choisir une chambre exacte"}</option>
                 {FRIGO_ROOM_ORDER.map((code) => (
                   <option key={code} value={code}>
                     {isAr ? FRIGO_ROOM_SPECS[code].labelAr : FRIGO_ROOM_SPECS[code].labelFr}
@@ -730,7 +767,7 @@ export function ChambreFroideNegoceSection({ selectedCampaign, isAr }: Props) {
                 inputMode="decimal"
                 value={ef.poidsNetArrondiKg}
                 onChange={(e) => updateEntryField({ poidsNetArrondiKg: e.target.value })}
-                placeholder={ef.poidsNetKg || "0"}
+                placeholder={isAr ? "القيمة المصرح بها" : "Valeur déclarée"}
                 className={inputCls}
               />
             </div>
@@ -751,7 +788,7 @@ export function ChambreFroideNegoceSection({ selectedCampaign, isAr }: Props) {
               <label className="text-[10px] font-bold uppercase text-muted-foreground block mb-0.5">
                 {isAr
                   ? "المبلغ المدفوع الفعلي (دج — قابل للتعديل اليدوي)"
-                  : "Total Payement réel (DA — éditable manuellement)"}
+                  : "Total payé déclaré (DA — saisie explicite)"}
               </label>
               <input
                 dir="ltr"
@@ -776,7 +813,7 @@ export function ChambreFroideNegoceSection({ selectedCampaign, isAr }: Props) {
                 className={inputCls}
               />
             </div>
-          </div>
+          </div>}
           <div className="flex justify-end gap-2 pt-1">
             <button
               type="button"
@@ -822,17 +859,28 @@ export function ChambreFroideNegoceSection({ selectedCampaign, isAr }: Props) {
                 value={xf.roomCode}
                 onChange={(e) => {
                   const code = e.target.value as FrigoRoomCode;
-                  setXf({ ...xf, roomCode: code, chambre: roomCodeToChambre(code) });
+                  setXf({ ...xf, roomCode: code, chambre: roomCodeToChambre(code), sourceEntryId: "" });
                 }}
                 className={inputCls}
               >
                 {FRIGO_ROOM_ORDER.map((code) => (
                   <option key={code} value={code}>
                     {isAr ? FRIGO_ROOM_SPECS[code].labelAr : FRIGO_ROOM_SPECS[code].labelFr} (
-                    {formatNumber(stats.roomsByCode[code].poidsRestantKg, 0)} kg)
+                    {formatNumber(stats.roomsByCode[code].poidsRestantKg, 0)} kg {isAr ? "تقديري" : "indicatifs"})
                   </option>
                 ))}
               </select>
+            </div>
+            <div>
+              <label htmlFor="frigo-exit-source-lot" className="text-[10px] font-bold uppercase text-muted-foreground block mb-0.5">
+                {isAr ? "الدفعة المصدر" : "Lot source (obligatoire)"}
+              </label>
+              <select id="frigo-exit-source-lot" value={xf.sourceEntryId}
+                onChange={e=>setXf({...xf,sourceEntryId:e.target.value})} className={inputCls}>
+                <option value="">{isAr ? "اختر دفعة موثقة" : "Choisir un lot identifié"}</option>
+                {selectedRoomLots.map(e=><option key={e.id} value={e.id}>{e.fermierFournisseur} · {e.date} · {e.id}</option>)}
+              </select>
+              <p className="text-[10px] text-muted-foreground">{isAr ? "لا ينسب المخزون القديم تلقائيًا لأي دفعة." : "Aucune sortie historique n’est attribuée automatiquement à un lot."}</p>
             </div>
             <div>
               <label className="text-[10px] font-bold uppercase text-muted-foreground block mb-0.5">
@@ -940,7 +988,7 @@ export function ChambreFroideNegoceSection({ selectedCampaign, isAr }: Props) {
             <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px]">
               <span>
                 {isAr ? "الصافي :" : "Net encaissé :"}{" "}
-                <strong dir="ltr">{formatDA(previewExitNet, 0)}</strong>
+                <strong dir="ltr">{previewExitNet===null ? (isAr ? "غير مؤكد" : "Non renseigné") : formatDA(previewExitNet, 0)}</strong>
               </span>
               <span>
                 {isAr ? "عتبة التكلفة :" : "Seuil :"}{" "}
@@ -1077,13 +1125,13 @@ export function ChambreFroideNegoceSection({ selectedCampaign, isAr }: Props) {
                 type="number"
                 dir="ltr"
                 inputMode="decimal"
-                disabled={selectedCampaign === "all"}
+                disabled={!validFrigoCampaign(selectedCampaign)}
                 value={charges[field.key] ?? ""}
                 placeholder="—"
                 onChange={(e) => {
-                  if(selectedCampaign==="all"||e.target.value.trim()==="")return;
+                  if(!validFrigoCampaign(selectedCampaign)||e.target.value.trim()==="")return;
                   const amount=Number(e.target.value);
-                  if(Number.isFinite(amount)&&amount>=0)saveOrReport(updateCharges(effectiveCampaign,{[field.key]:amount}),{action:"updateCharges",campaign:effectiveCampaign,field:field.key,value:e.target.value});
+                  if(Number.isFinite(amount)&&amount>=0)saveOrReport(updateCharges(selectedCampaign,{[field.key]:amount}),{action:"updateCharges",campaign:selectedCampaign,field:field.key,value:e.target.value});
                 }}
                 className="w-full rounded-lg border border-input bg-background px-2 py-1 text-right text-xs font-black disabled:opacity-70"
               />
@@ -1137,6 +1185,9 @@ export function ChambreFroideNegoceSection({ selectedCampaign, isAr }: Props) {
                         </span>
                       )}
                     </div>
+                    <p className="text-[11px] text-muted-foreground">
+                      {typeof x.sourceEntryId==="string" && x.sourceEntryId.trim() ? (isAr ? "مرجع الدفعة: " : "Lot source déclaré : ")+x.sourceEntryId : (isAr ? "خروج تاريخي غير منسوب إلى دفعة" : "Sortie historique non attribuée à un lot")}
+                    </p>
                     <p dir="ltr" className="text-[11px] text-muted-foreground">
                       {formatNumber(x.nbCajousSortis, 0)} c. · {formatNumber(x.poidsSortiKg, 1)} kg ×{" "}
                       {formatDA(x.prixVenteKg, 0)} = Net {formatDA(x.montantNetDA, 0)}
@@ -1154,9 +1205,10 @@ export function ChambreFroideNegoceSection({ selectedCampaign, isAr }: Props) {
                     </span>
                     <button
                       type="button"
+                      disabled={true}
                       onClick={() => saveOrReport(removeExit(x.id),{action:"removeExit",id:x.id})}
                       className="no-print p-1 rounded text-muted-foreground hover:text-destructive cursor-pointer"
-                      title={isAr ? "حذف" : "Supprimer"}
+                      title={isAr ? "خروج فعلي؛ يلزم تصحيح موثق" : "Sortie physique : correction tracée requise"}
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>
