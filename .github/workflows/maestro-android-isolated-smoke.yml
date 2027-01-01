@@ -11,6 +11,7 @@ on:
         options:
           - startup
           - roles_read_only
+          - engineer_diagnostic
 
 permissions:
   contents: read
@@ -26,7 +27,7 @@ jobs:
       - name: Validate manual scope
         run: |
           set -euo pipefail
-          case "$ISOLATED_SMOKE_SCOPE" in startup|roles_read_only) ;; *) echo 'Refus : périmètre inconnu.'; exit 1;; esac
+          case "$ISOLATED_SMOKE_SCOPE" in startup|roles_read_only|engineer_diagnostic) ;; *) echo 'Refus : périmètre inconnu.'; exit 1;; esac
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
