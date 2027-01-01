@@ -1,0 +1,17 @@
+appId: com.fermemalek.doulaagro.test
+---
+# Isolated startup only; intentionally does not replace flows 01 or 02.
+- launchApp:
+    clearState: true
+- extendedWaitUntil:
+    visible: "Doula Agro"
+    timeout: 25000
+- assertVisible: "SANDBOX"
+- assertVisible:
+    text: ".*MODE RECETTE ISOLÉE.*"
+- assertVisible:
+    text: ".*Connexion fictive locale uniquement.*"
+- assertVisible:
+    text: ".*Aucun appel ni écriture vers la base de production Supabase.*"
+- assertNotVisible: "Ex: jean ou jean@example.com"
+- assertNotVisible: "Se connecter"
