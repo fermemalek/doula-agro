@@ -6,7 +6,7 @@ completed=()
 running_flow=""
 report() {
   status=$?
-  if [ "$scope" != startup ] && [ "$scope" != roles_read_only ]; then
+  if [ "$scope" != startup ] && [ "$scope" != roles_read_only ] && [ "$scope" != engineer_diagnostic ]; then
     echo "Périmètre refusé : aucune recette qualifiée."
   fi
   for flow in 00 03 04 05; do
@@ -23,14 +23,16 @@ report() {
     fi
   done
   printf '%s\n' "Flux 01 formulaire réel NON QUALIFIÉ." "Flux 02 Auth réel NON QUALIFIÉ." "Aucun test OPPO ; aucune transaction métier qualifiée."
-  if [ "$scope" = roles_read_only ]; then
+  if [ "$scope" = engineer_diagnostic ]; then
+    echo "Flux 03 diagnostic isolé; 04/05 non exécutés; aucune assertion assouplie."
+  elif [ "$scope" = roles_read_only ]; then
     echo "Flux 03/04/05 limités à navigation et session locale fictive ; aucun compte réel connecté."
   else
     echo "Flux 00 limité au démarrage sans connexion."
   fi
 }
-trap 'report > maestro-isolated-status.txt' EXIT
-case "$scope" in startup|roles_read_only) ;; *) echo 'Refus : périmètre inconnu.'; exit 1;; esac
+trap 'report > maestro-isolated-status.txt; if [ -f maestro-isolated-status.txt.diagnostic ]; then cat maestro-isolated-status.txt.diagnostic >> maestro-isolated-status.txt; rm -f maestro-isolated-status.txt.diagnostic; fi' EXIT
+case "$scope" in startup|roles_read_only|engineer_diagnostic) ;; *) echo 'Refus : périmètre inconnu.'; exit 1;; esac
 
 mkdir -p maestro-isolated-debug
 # Official Maestro CLI release, exact asset SHA-256 from GitHub release metadata.
@@ -79,12 +81,34 @@ run_flow() {
     *) echo 'Refus : flux inconnu.'; exit 1 ;;
   esac
   running_flow=$1
-  "$maestro" test "$file" --debug-output "maestro-isolated-debug/$1"
+  if [ "$scope" = engineer_diagnostic ] && [ "$1" = 03 ]; then
+    # bounded, exact role path unchanged; only approved step classification leaves runner.
+    local diagnostic_tmp flow_log flow_status
+    diagnostic_tmp=$(mktemp -d)
+    flow_log="$diagnostic_tmp/maestro.log"
+    flow_status=0
+    "$maestro" test "$file" --debug-output "$diagnostic_tmp/debug" > "$flow_log" 2>&1 || flow_status=$?
+    if [ "$flow_status" != 0 ]; then
+      if grep -Fq 'Tap on "^Ingénieur Test \(Zeinab fictive — AR\)$"... COMPLETED' "$flow_log" &&
+         grep -Fq 'Assert that "فضاء المهندس" is visible... FAILED' "$flow_log"; then
+        echo "DIAG: exact engineer tap reported complete; Arabic title assertion failed."
+        python3 -I .github/scripts/diagnose-isolated-engineer.py >> maestro-isolated-status.txt.diagnostic || true
+      else
+        echo "DIAG: failure did not match exact scoped observation; no hierarchy collected." > maestro-isolated-status.txt.diagnostic
+      fi
+    fi
+    rm -rf -- "$diagnostic_tmp"
+    if [ "$flow_status" != 0 ]; then return "$flow_status"; fi
+  else
+    "$maestro" test "$file" --debug-output "maestro-isolated-debug/$1"
+  fi
   completed+=("$1")
   running_flow=""
 }
 if [ "$scope" = startup ]; then
   run_flow 00
+elif [ "$scope" = engineer_diagnostic ]; then
+  run_flow 03
 else
   run_flow 03
   run_flow 04
