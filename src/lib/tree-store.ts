@@ -1,5 +1,6 @@
 import { useEffect, useState, useCallback } from "react";
 import { supabase } from "@/integrations/supabase/client";
+import { mergeCloudPollinator } from "@/lib/parcel-plan-safety";
 
 const KEY = "doula-trees";
 const FARM_ID = "00000000-0000-0000-0000-000000000001";
@@ -60,7 +61,7 @@ function load() {
 }
 function persist() {
   if (typeof window !== "undefined") localStorage.setItem(KEY, JSON.stringify(data));
-  listeners.forEach((l) => l());
+  listeners.forEach((l) => { try { l(); } catch { /* store was already persisted */ } });
 }
 load();
 
@@ -80,7 +81,8 @@ export async function fetchCloudTrees() {
         data[ct.parcel_id][key] = {
           ...cur,
           vitality: (ct.vitality as Vitality) || cur.vitality,
-          pollinator: ct.pollinator ? "P" : cur.pollinator,
+          // Le serveur ne stocke qu’un booléen; une variété locale déjà connue n’est pas écrasée.
+          pollinator: mergeCloudPollinator(ct.pollinator,cur.pollinator),
           heightCm: ct.height_cm != null ? String(ct.height_cm) : cur.heightCm,
           trunkMm: ct.trunk_mm != null ? String(ct.trunk_mm) : cur.trunkMm,
           notes: ct.notes ?? cur.notes,
@@ -160,11 +162,12 @@ export function useTreeActions() {
   const update = useCallback((parcelId: string, key: string, patch: Partial<Tree>) => {
     const cur = (data[parcelId] && data[parcelId][key]) || DEFAULT_TREE;
     const updatedTree = { ...cur, ...patch };
+    const previous=data;
     data = {
       ...data,
       [parcelId]: { ...(data[parcelId] || {}), [key]: updatedTree },
     };
-    persist();
+    try { persist(); } catch (err) { data=previous; throw err; }
     void syncTreeToCloud(parcelId, key, updatedTree);
   }, []);
   return { update };
