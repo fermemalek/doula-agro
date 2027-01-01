@@ -1,16 +1,36 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+scope=${ISOLATED_SMOKE_SCOPE-startup}
+completed=()
+running_flow=""
 report() {
   status=$?
-  if [ "$status" -eq 0 ]; then
-    echo "Smoke 00 démarrage isolé non authentifié : PASS."
-  else
-    echo "Smoke 00 démarrage isolé non authentifié : ÉCHEC (exit $status)."
+  if [ "$scope" != startup ] && [ "$scope" != roles_read_only ]; then
+    echo "Périmètre refusé : aucune recette qualifiée."
   fi
-  printf '%s\n' "Flux 01 formulaire réel NON QUALIFIÉ." "Flux 02 Auth NON QUALIFIÉ." "Aucun compte réel ou fictif connecté ; aucun test OPPO."
+  for flow in 00 03 04 05; do
+    passed=false
+    for done_flow in "${completed[@]}"; do
+      if [ "$done_flow" = "$flow" ]; then passed=true; fi
+    done
+    if [ "$passed" = true ]; then
+      printf 'Flux %s : PASS.\n' "$flow"
+    elif [ "$running_flow" = "$flow" ]; then
+      printf 'Flux %s : ÉCHEC ou interruption (exit %s).\n' "$flow" "$status"
+    else
+      printf 'Flux %s : NON EXÉCUTÉ dans ce lancement.\n' "$flow"
+    fi
+  done
+  printf '%s\n' "Flux 01 formulaire réel NON QUALIFIÉ." "Flux 02 Auth réel NON QUALIFIÉ." "Aucun test OPPO ; aucune transaction métier qualifiée."
+  if [ "$scope" = roles_read_only ]; then
+    echo "Flux 03/04/05 limités à navigation et session locale fictive ; aucun compte réel connecté."
+  else
+    echo "Flux 00 limité au démarrage sans connexion."
+  fi
 }
 trap 'report > maestro-isolated-status.txt' EXIT
+case "$scope" in startup|roles_read_only) ;; *) echo 'Refus : périmètre inconnu.'; exit 1;; esac
 
 mkdir -p maestro-isolated-debug
 # Official Maestro CLI release, exact asset SHA-256 from GitHub release metadata.
@@ -50,4 +70,23 @@ fi
 python3 -I .github/scripts/verify-isolated-apk-manifest.py <<< "$MANIFEST_TREE"
 echo "PASS: APK TEST sans permission INTERNET (permissions et arbre binaire)."
 adb install -r "$APK"
-"$maestro" test .maestro/00-isolated-launch-smoke.yaml --debug-output maestro-isolated-debug
+run_flow() {
+  case "$1" in
+    00) file=.maestro/00-isolated-launch-smoke.yaml ;;
+    03) file=.maestro/03-isolated-engineer-readonly.yaml ;;
+    04) file=.maestro/04-isolated-admin-readonly.yaml ;;
+    05) file=.maestro/05-isolated-executor-readonly.yaml ;;
+    *) echo 'Refus : flux inconnu.'; exit 1 ;;
+  esac
+  running_flow=$1
+  "$maestro" test "$file" --debug-output "maestro-isolated-debug/$1"
+  completed+=("$1")
+  running_flow=""
+}
+if [ "$scope" = startup ]; then
+  run_flow 00
+else
+  run_flow 03
+  run_flow 04
+  run_flow 05
+fi

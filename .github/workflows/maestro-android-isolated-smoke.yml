@@ -1,17 +1,32 @@
-name: Android TEST isolé — smoke non authentifié
+name: Android TEST isolé — démarrage et rôles fictifs
 
 on:
   workflow_dispatch:
+    inputs:
+      scope:
+        description: 'Démarrage non authentifié ou navigation lecture seule (rôles fictifs)'
+        required: true
+        type: choice
+        default: startup
+        options:
+          - startup
+          - roles_read_only
 
 permissions:
   contents: read
 
 jobs:
   isolated-launch:
-    name: Démarrage sandbox sans authentification (API 34)
+    name: Recette sandbox sélectionnée (API 34)
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    env:
+      ISOLATED_SMOKE_SCOPE: ${{ inputs.scope }}
     steps:
+      - name: Validate manual scope
+        run: |
+          set -euo pipefail
+          case "$ISOLATED_SMOKE_SCOPE" in startup|roles_read_only) ;; *) echo 'Refus : périmètre inconnu.'; exit 1;; esac
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -123,7 +138,7 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-      - name: Isolated non-authenticated smoke
+      - name: Run selected isolated smoke scope
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 34
@@ -138,7 +153,7 @@ jobs:
           if [ -f maestro-isolated-status.txt ]; then
             cat maestro-isolated-status.txt >> "$GITHUB_STEP_SUMMARY"
           else
-            printf '%s\n' 'Smoke 00 NON EXÉCUTÉ ou interruption avant rapport.' 'Flux 01 NON QUALIFIÉ.' 'Flux 02 Auth NON QUALIFIÉ.' >> "$GITHUB_STEP_SUMMARY"
+            printf '%s\n' 'Périmètre sélectionné NON EXÉCUTÉ ou interruption avant rapport.' 'Flux 00/03/04/05 NON QUALIFIÉS par ce lancement.' 'Flux 01 NON QUALIFIÉ.' 'Flux 02 Auth NON QUALIFIÉ.' >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
       - name: Upload sanitized status only

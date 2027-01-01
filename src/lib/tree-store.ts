@@ -154,8 +154,12 @@ export function useTrees(parcelId: string) {
   return data[parcelId] || {};
 }
 
+/** Exact stored row, including absence. Never use the default visual tree as evidence. */
+export function getStoredTree(parcelId: string, key: string): Tree | undefined {
+  return data[parcelId]?.[key];
+}
 export function getTree(parcelId: string, key: string): Tree {
-  return (data[parcelId] && data[parcelId][key]) || DEFAULT_TREE;
+  return getStoredTree(parcelId,key) || DEFAULT_TREE;
 }
 
 export function useTreeActions() {

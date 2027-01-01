@@ -16,6 +16,7 @@ import {
   VITALITY_COLOR,
   VITALITY_LABEL,
   getTree,
+  getStoredTree,
   treeKey,
   useTreeActions,
   useTrees,
@@ -25,6 +26,9 @@ import {
   type Vitality,
 } from "@/lib/tree-store";
 import { useParcel } from "@/lib/parcel-store";
+import { useRole } from "@/lib/role";
+import { supabase } from "@/integrations/supabase/client";
+import { isPlanDraftCurrent, storedTreeFingerprint, PlanDraftConflictError } from "@/lib/plan-draft-guard";
 import { useAlertActions, type AlertKind } from "@/lib/cloud/alerts";
 import { toast } from "sonner";
 import { declaredPlanDimension, explicitMeasurement, recordedPositions, MAX_PLAN_DIM } from "@/lib/parcel-plan-safety";
@@ -41,6 +45,8 @@ export function PlanParcelleModule({
 }) {
   const parcel = useParcel(parcelId);
   const trees = useTrees(parcelId);
+  const {userId}=useRole();
+  const actorRef=useRef(userId);actorRef.current=userId;
   const { update } = useTreeActions();
   const { create: createCloudAlert } = useAlertActions();
 
@@ -84,26 +90,40 @@ export function PlanParcelleModule({
   const [saving,setSaving]=useState(false);
   const [alertOutcome,setAlertOutcome]=useState<"none"|"queued"|"uncertain">("none");
   useEffect(()=>setAlertOutcome("none"),[parcelId,openCell?.l,openCell?.p]);
-  async function commitTree(l: number, p: number, patch: Partial<Tree>, problem: Problem | null) {
+  async function commitTree(l: number, p: number, patch: Partial<Tree>, problem: Problem | null, expectedActor:string|null, expectedFingerprint:string) {
     if (!canEdit || savingRef.current) return;
-    const key=treeKey(l,p), old=trees[key];
+    const key=treeKey(l,p), old=getStoredTree(parcelId,key);
+    const stillCurrent=()=>isPlanDraftCurrent(expectedActor,actorRef.current,expectedFingerprint,storedTreeFingerprint(getStoredTree(parcelId,key)));
+    if(!stillCurrent()){toast.error("Compte ou fiche non confirmé : brouillon conservé.");return;}
     if (!old && (!confirmedGrid || l<1 || p<1 || l>(defaultL??0) || p>(defaultP??0))) { toast.error("Position non confirmée"); return; }
     savingRef.current=true;setSaving(true);
     try {
+      // Check the authenticated local subject before any alert or local write.
+      // The stale/unknown draft is rejected above without performing this check.
+      let authenticatedActor:string|null=null;
+      try{const {data}=await supabase.auth.getSession();authenticatedActor=data.session?.user?.id??null}catch{}
+      if(!isPlanDraftCurrent(expectedActor,authenticatedActor,expectedFingerprint,storedTreeFingerprint(getStoredTree(parcelId,key)))||!stillCurrent()){
+        toast.error("Compte ou fiche modifié : brouillon conservé ; aucune anomalie envoyée.");return;
+      }
       if(problem && problem!=="aucun") {
         if(alertOutcome!=="none") { toast.error("Vérifier cette anomalie avant une nouvelle déclaration."); return; }
         const kind:AlertKind=problem === "fuite" ? "fuite" : problem === "tuyau" ? "tuyau" : "maladie";
         try {
           // Une seule soumission via la file hors ligne existante.
-          await createCloudAlert.mutateAsync({parcel_id:parcelId,type:kind,comment:`Arbre L${l} • P${p}${patch.notes ? ` — ${patch.notes}` : ""}`,l,p});
+          await createCloudAlert.mutateAsync({parcel_id:parcelId,type:kind,comment:`Arbre L${l} • P${p}${patch.notes ? ` — ${patch.notes}` : ""}`,l,p,expected_actor_id:expectedActor!,validate_before_enqueue:stillCurrent});
           setAlertOutcome("queued");
           toast.success("Anomalie ajoutée à la file de synchronisation");
-        } catch {
+        } catch (error) {
+          if(error instanceof PlanDraftConflictError){
+            toast.error("Compte ou fiche modifié avant la mise en file. Aucun envoi ; brouillon conservé.");
+            return;
+          }
           setAlertOutcome("uncertain");
           toast.error("Anomalie non confirmée ; brouillon conservé. Vérifier la liste avant une nouvelle déclaration.");
           return;
         }
       }
+      if(!stillCurrent()){toast.error("Compte ou fiche modifié : fiche locale non enregistrée. Si l’anomalie a été mise en file, ne pas la relancer ; vérifier son état.");return;}
       try {
         // Une anomalie seule sur position non observée ne crée jamais un arbre fictif.
         if(Object.keys(patch).length || old && problem) {
@@ -252,7 +272,8 @@ export function PlanParcelleModule({
           saving={saving}
           alertOutcome={alertOutcome}
           onClose={() => { if(!saving) setOpenCell(null); }}
-          onCommit={(patch, problem) => { void commitTree(openCell.l, openCell.p, patch, problem); }}
+          actorId={userId}
+          onCommit={(patch, problem, expectedActor, expectedFingerprint) => { void commitTree(openCell.l, openCell.p, patch, problem, expectedActor, expectedFingerprint); }}
           whatsappUrl={whatsappUrl}
           copyWhatsapp={copyWhatsapp}
           engPhone={engPhone}
@@ -298,6 +319,7 @@ function TreeSheet({
   saving,
   alertOutcome,
   onClose,
+  actorId,
   onCommit,
   whatsappUrl,
   copyWhatsapp,
@@ -312,12 +334,15 @@ function TreeSheet({
   saving: boolean;
   alertOutcome: "none" | "queued" | "uncertain";
   onClose: () => void;
-  onCommit: (patch: Partial<Tree>, problem: Problem | null) => void;
+  actorId: string|null;
+  onCommit: (patch: Partial<Tree>, problem: Problem | null, expectedActor:string|null, expectedFingerprint:string) => void;
   whatsappUrl: (l: number, p: number, tree: Tree) => string;
   copyWhatsapp: (l: number, p: number, tree: Tree) => Promise<void>;
   engPhone: string;
 }) {
   const [initial] = useState(() => getTree(parcelId, treeKey(l, p)));
+  const [actorAtOpen]=useState(actorId);
+  const [initialFingerprint]=useState(()=>storedTreeFingerprint(getStoredTree(parcelId,treeKey(l,p))));
   // Brouillon local — rien n'est sauvegardé tant que l'utilisateur n'a pas validé
   const [draft, setDraft] = useState<Tree>(initial);
   const [pendingProblem, setPendingProblem] = useState<Problem | null>(null);
@@ -350,18 +375,18 @@ function TreeSheet({
   function handleValidate(withAlert=true) {
     if (!canEdit || !dirty || saving || (withAlert && alertOutcome!=="none")) return;
     const problemToCommit=withAlert ? pendingProblem : null;
-    if(observed!==observedAtOpen){toast.error("La fiche a changé : fermer et rouvrir avant validation.");return;}
+    if(observed!==observedAtOpen||!isPlanDraftCurrent(actorAtOpen,actorId,initialFingerprint,storedTreeFingerprint(getStoredTree(parcelId,treeKey(l,p))))){toast.error("Le compte ou la fiche a changé : brouillon conservé ; fermer et rouvrir avant validation.");return;}
     const changed: Partial<Tree> = {};
     for (const key of ["vitality","pollinator","heightCm","trunkMm","photos","notes"] as const) {
       if (JSON.stringify(draft[key]) !== JSON.stringify(initial[key])) Object.assign(changed, { [key]: draft[key] });
     }
     if (!observedAtOpen && !vitalityChosen) {
-      if (!Object.keys(changed).length && problemToCommit && problemToCommit !== "aucun") { onCommit({},problemToCommit); return; }
+      if (!Object.keys(changed).length && problemToCommit && problemToCommit !== "aucun") { onCommit({},problemToCommit,actorAtOpen,initialFingerprint); return; }
       toast.error("Préciser la vitalité avant de créer une fiche arbre, ou signaler seulement une anomalie."); return;
     }
     if (!observedAtOpen) changed.vitality = draft.vitality;
     for (const key of ["heightCm","trunkMm"] as const) if(changed[key] !== undefined) { const n=explicitMeasurement(changed[key]!); if(n===undefined){toast.error("Mesure invalide : saisir une valeur positive ou laisser vide.");return;} changed[key]=n===null?"":String(n); }
-    onCommit(changed, problemToCommit);
+    onCommit(changed, problemToCommit,actorAtOpen,initialFingerprint);
   }
 
   const VITALITIES: Vitality[] = ["sain", "replante", "faible", "mort", "oublie"];
