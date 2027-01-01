@@ -15,6 +15,13 @@ appId: com.fermemalek.doulaagro.test
     text: ".*Aucun appel ni écriture vers la base de production Supabase.*"
 - assertNotVisible: "Ex: jean ou jean@example.com"
 - assertNotVisible: "Se connecter"
+- scrollUntilVisible:
+    element:
+      text: '^Administrateur Test \(Fictif — FR\)$'
+    direction: DOWN
+    timeout: 15000
+- assertVisible:
+    text: '^Administrateur Test \(Fictif — FR\)$'
 - tapOn:
     text: '^Administrateur Test \(Fictif — FR\)$'
 - extendedWaitUntil:
