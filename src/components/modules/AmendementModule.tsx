@@ -1,3 +1,4 @@
+import { archivedAmendmentCharge, historicalChargeSummary, historicalAliasText, historicalCostYear, amountText, amendmentLine } from "@/lib/legacy-operation-costs";
 import { useState } from "react";
 import { Save, Trash2, History, Image as ImageIcon, Leaf, Plus } from "lucide-react";
 import { useModuleRecords, useModuleActions } from "@/lib/modules-store";
@@ -226,28 +227,24 @@ export function AmendementModule({ parcelId, canEdit }: { parcelId: string; canE
       )}
 
       {records.length > 0 && (() => {
-        const byYear = new Map<string, number>();
+        const byYear = new Map<string, ReturnType<typeof archivedAmendmentCharge>[]>();
         for (const r of records) {
-          const y = (r.date || "").slice(0, 4) || "—";
-          const tot = parseFloat(r.totalCost) || (parseFloat(r.qty) || 0) * (parseFloat(r.price) || 0);
-          byYear.set(y, (byYear.get(y) || 0) + tot);
+          const y = historicalCostYear(r.date);
+          byYear.set(y,[...(byYear.get(y)||[]),archivedAmendmentCharge(r)]);
         }
-        const years = [...byYear.entries()].sort((a, b) => b[0].localeCompare(a[0]));
-        const grand = records.reduce(
-          (s, r) => s + (parseFloat(r.totalCost) || (parseFloat(r.qty) || 0) * (parseFloat(r.price) || 0)),
-          0,
-        );
+        const years=[...byYear.entries()].sort((a,b)=>b[0].localeCompare(a[0])).map(([y,rows])=>[y,historicalChargeSummary(rows)] as const);
+        const grand=historicalChargeSummary(records.map(r=>archivedAmendmentCharge(r)));
         return (
           <div className="rounded-xl border bg-primary/5 p-3 space-y-1">
             <div className="flex items-center justify-between text-sm font-semibold">
-              <span>Total global</span>
-              <span className="text-primary">{formatDA(grand, 2)}</span>
+              <span>Montants déclarés {grand.incomplete ? "— partiels / non qualifiés" : "— non justificatifs de paiement"}</span>
+              <span className="text-primary">{grand.total===null ? "Non renseigné" : formatDA(grand.total,2)}</span>
             </div>
             <ul className="space-y-0.5 text-xs">
               {years.map(([y, t]) => (
                 <li key={y} className="flex justify-between text-muted-foreground">
-                  <span>Année {y}</span>
-                  <span className="font-semibold text-foreground">{formatDA(t, 2)}</span>
+                  <span>{y==="Date non qualifiée" ? y : "Année "+y}</span>
+                  <span className="font-semibold text-foreground">{t.total===null ? "Non renseigné" : formatDA(t.total,2)}{t.incomplete ? " · non qualifié" : ""}</span>
                 </li>
               ))}
             </ul>
@@ -264,15 +261,15 @@ export function AmendementModule({ parcelId, canEdit }: { parcelId: string; canE
         ) : (
           <ul className="divide-y">
             {[...records].sort((a, b) => (b.date || "").localeCompare(a.date || "")).map((r) => {
-              const total = parseFloat(r.totalCost) || (parseFloat(r.qty) || 0) * (parseFloat(r.price) || 0);
+              const total = archivedAmendmentCharge(r);
               const hasItems = Array.isArray(r.compostItems) && r.compostItems.length > 0;
               return (
                 <li key={r.id} className="px-4 py-3 text-sm">
                   <div className="flex items-center justify-between">
-                    <span className="font-semibold text-foreground">{formatDateFR(r.date)} — {formatNumber(r.qty)} {r.unit} d'amendements</span>
+                    <span className="font-semibold text-foreground">{formatDateFR(r.date)} — {amountText(r.qty)} {r.unit} d'amendements</span>
                     <div className="flex items-center gap-2">
                       <span className="font-bold text-primary">
-                        {formatDA(total, 2)}
+                        {total.amount===null ? "Non renseigné" : formatDA(total.amount,2)}{total.incomplete ? " · non qualifié" : ""}
                       </span>
                       {canEdit && (
                         <button onClick={() => remove(parcelId, "amendement", r.id)} className="text-muted-foreground hover:text-destructive">
@@ -282,22 +279,22 @@ export function AmendementModule({ parcelId, canEdit }: { parcelId: string; canE
                     </div>
                   </div>
 
+                  {total.aliases.length>0 && <p className="text-xs text-muted-foreground">Montants bruts saisis : {historicalAliasText(total)}</p>}
                   {/* Composition display */}
                   {hasItems ? (
                     <div className="mt-1.5 grid grid-cols-1 sm:grid-cols-3 gap-1.5 text-xs bg-muted/40 p-2 rounded-lg text-muted-foreground font-medium">
                       {r.compostItems!.map((item, i) => {
-                        const itemQ = parseFloat(item.qty) || 0;
-                        const itemP = parseFloat(item.price) || 0;
+                        const line = amendmentLine(item,r.unit);
                         return (
                           <div key={i}>
-                            • <b>{item.typeCompost.split("/")[0]}</b> : {formatNumber(item.qty)} {r.unit} @ {formatDA(itemP)} = <b>{formatDA(itemQ * itemP)}</b>
+                            • <b>{item.typeCompost.split("/")[0]}</b> : {amountText(item.qty)} {r.unit} @ {amountText(item.price)} DA/unité = <b>{line===null ? "Non qualifié" : formatDA(line.cost)}</b>
                           </div>
                         );
                       })}
                     </div>
                   ) : (
                     <div className="mt-1 text-xs text-muted-foreground">
-                      Type compost : {r.typeCompost.split("/")[0]} · Quantité : {formatNumber(r.qty)} {r.unit} · Prix unit. : {formatDA(parseFloat(r.price) || 0)}
+                      Type compost : {r.typeCompost.split("/")[0]} · Quantité : {formatNumber(r.qty)} {r.unit} · Prix unit. : {amountText(r.price)} DA/unité (saisi)
                     </div>
                   )}
 

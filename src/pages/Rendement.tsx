@@ -1,3 +1,4 @@
+import { archivedTailleCharge, archivedAmendmentCharge, historicalChargeSummary, validCompletedCostDate } from "@/lib/legacy-operation-costs";
 import { useMemo, useState } from "react";
 import { Navigate } from "react-router-dom";
 import { useDisplayRole } from "@/lib/display-role";
@@ -337,7 +338,7 @@ function RendementContent() {
   }, [allRecoltes]);
 
   // ========== DIAGNOSTIC CONSOLIDÉ PAR BLOC D'ESPÈCE ==========
-  const unresolvedInputCosts = [...allFert,...allPulv,...allPhyto].filter(r => !validLegacyCostDate(r.date) || !parcels.some(p => p.id===r.parcelId && (p.type==="pommier"||p.type==="nectarine"||p.type==="olivier"))).length;
+  const unresolvedInputCosts = [...allFert,...allPulv,...allPhyto,...allTaille,...allAmend].filter(r => !validCompletedCostDate(r.date) || !parcels.some(p => p.id===r.parcelId && (p.type==="pommier"||p.type==="nectarine"||p.type==="olivier"))).length;
   const oilAsOf=oliveAlgeriaToday();
   const blockDiagnostics = useMemo(() => {
     const defs: Array<{
@@ -474,17 +475,14 @@ function RendementContent() {
       const pulvCost = def.isOlive?recordedOliveCost(allPulv.filter(inBlockCampaign)):sumParcelCosts(allPulv.filter(inBlockCampaign).map(r => computePulverisationRecordTotal(r, suppliers, catalogProducts)));
       const phytoCost = def.isOlive?recordedOliveCost(allPhyto.filter(inBlockCampaign)):sumParcelCosts(allPhyto.filter(inBlockCampaign).map(r => computePhytosanitaireRecordTotal(r, suppliers, catalogProducts)));
       const fertCostDA = fertCost.total, pulvCostDA = pulvCost.total, phytoCostDA = phytoCost.total;
-      const costsIncomplete = fertCost.incomplete || pulvCost.incomplete || phytoCost.incomplete;
+      const tailleCharge=historicalChargeSummary(allTaille.filter(r=>!validCompletedCostDate(r.date)?getBlockForParcelId(r.parcelId)===def.id:(def.isOlive?inBlockCampaign:inBlockTailleYear)(r)).map(r=>archivedTailleCharge(r)));
+      const amendCharge=historicalChargeSummary(allAmend.filter(r=>!validCompletedCostDate(r.date)?getBlockForParcelId(r.parcelId)===def.id:(def.isOlive?inBlockCampaign:inBlockAmendPrevYear)(r)).map(r=>archivedAmendmentCharge(r)));
+      const tailleCostDA=tailleCharge.total??0, amendCostDA=amendCharge.total??0;
+      const costsIncomplete = fertCost.incomplete || pulvCost.incomplete || phytoCost.incomplete || tailleCharge.incomplete || amendCharge.incomplete;
       const costsEstimated = fertCost.estimatedFromStock || pulvCost.estimatedFromStock || phytoCost.estimatedFromStock;
-      // Un programme hebdomadaire ne prouve ni exécution ni charge effectivement payée.
+      // These are declared costs, not proof of actual expenditure. Existing campaign scope is unchanged.
       const hasPlannedFertilisation = allFert.filter(inBlockCampaign).length > 0;
       const costsUnqualified = Boolean(def.isOlive) || costsIncomplete || costsEstimated || hasPlannedFertilisation || unresolvedInputCosts>0;
-      const tailleCostDA = def.isOlive?recordedOliveCost(allTaille.filter(inBlockCampaign)).total:allTaille
-        .filter(inBlockTailleYear)
-        .reduce((s, r) => s + parseNum(r.mainOeuvre) + parseNum(r.equipements), 0);
-      const amendCostDA = def.isOlive?recordedOliveCost(allAmend.filter(inBlockCampaign)).total:allAmend
-        .filter(inBlockAmendPrevYear)
-        .reduce((s, r) => s + parseNum(r.total ?? r.totalCost), 0);
 
       const otherFeeKey = `${selectedCampaign}_${def.id}`;
       const manualOtherFeesDA = def.isOlive?(explicitCostNumber(otherFees[otherFeeKey])??0):parseNum(otherFees[otherFeeKey]);
@@ -525,6 +523,8 @@ function RendementContent() {
         fertCost, pulvCost, phytoCost, costsIncomplete, costsEstimated, costsUnqualified, weightsUnqualified, resultUnqualified,
         tailleCostDA,
         amendCostDA,
+        tailleCharge,
+        amendCharge,
         tailleAmendCostDA: tailleCostDA + amendCostDA,
         manualOtherFeesDA,
         totalBlockCostDA,
@@ -957,7 +957,7 @@ function RendementContent() {
                             <span className="text-[10px] text-muted-foreground font-semibold">({selectedCampaign})</span>
                           )}
                         </span>
-                        <strong dir="ltr">{b.isOlive?(isAr?"جزئي ":"Partiel "):""}{formatDA(b.tailleCostDA, 0)}</strong>
+                        <strong dir="ltr">{b.tailleCharge.total===null?(isAr?"غير مسجل":"Non renseigné"):<>{b.isOlive||b.tailleCharge.incomplete?(isAr?"جزئي ":"Partiel "):""}{formatDA(b.tailleCostDA, 0)}</>}</strong>
                       </div>
                       <div className="flex justify-between">
                         <span className="flex items-center gap-1">
@@ -969,7 +969,7 @@ function RendementContent() {
                             </span>
                           )}
                         </span>
-                        <strong dir="ltr">{b.isOlive?(isAr?"جزئي ":"Partiel "):""}{formatDA(b.amendCostDA, 0)}</strong>
+                        <strong dir="ltr">{b.amendCharge.total===null?(isAr?"غير مسجل":"Non renseigné"):<>{b.isOlive||b.amendCharge.incomplete?(isAr?"جزئي ":"Partiel "):""}{formatDA(b.amendCostDA, 0)}</>}</strong>
                       </div>
                       <div className="flex justify-between">
                         <span className="flex items-center gap-1">

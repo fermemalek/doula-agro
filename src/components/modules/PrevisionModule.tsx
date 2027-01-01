@@ -1,6 +1,6 @@
 import { useState, useMemo, useEffect } from "react";
 import { useParcel } from "@/lib/parcel-store";
-import { usePredictions, usePredictionActions, type ParcelPrediction } from "@/lib/predictions-store";
+import { usePredictionSnapshot, fetchPredictionSnapshot, usePredictionActions, type ParcelPrediction } from "@/lib/predictions-store";
 import { useSectionsConfig, useSectionsConfigActions, type SectionConfig } from "@/lib/sections-config-store";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -11,14 +11,22 @@ import { Sparkles, HelpCircle, Check, Trash2, Sliders, Scale, Calculator, Cpu, C
 import { toast } from "sonner";
 import { FruitScannerModal } from "./FruitScannerModal";
 
+function parsePredictionQty(raw:string):number|null {
+  if(!/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(raw.trim()))return null;
+  const n=Number(raw);
+  return Number.isFinite(n)&&n>=0?n:null;
+}
+
 interface PrevisionModuleProps {
   parcelId: string;
   canEdit: boolean;
 }
 
-export function PrevisionModule({ parcelId, canEdit }: PrevisionModuleProps) {
+export function PrevisionModule({ parcelId, canEdit: editRequested }: PrevisionModuleProps) {
   const parcel = useParcel(parcelId);
-  const predictions = usePredictions(parcelId);
+  const predictionView=usePredictionSnapshot(parcelId);
+  const predictions=predictionView.rows;
+  const canEdit=editRequested&&predictionView.editable;
   const { upsertPrediction, upsertPredictionsBatch } = usePredictionActions();
 
   // Load section configs for this parcel
@@ -64,13 +72,14 @@ export function PrevisionModule({ parcelId, canEdit }: PrevisionModuleProps) {
   const [selectedLine, setSelectedLine] = useState<number>(1);
   const [editingTree, setEditingTree] = useState<{ lineNumber: number; treeNumber: number } | null>(null);
   const [batchOpen, setBatchOpen] = useState<{ sectionNumber: number } | null>(null);
-  const [batchQty, setBatchQty] = useState("30");
+  const [batchQty, setBatchQty] = useState("");
   const [scannerOpen, setScannerOpen] = useState(false);
 
   // Form states for single tree editing
-  const [formFruiting, setFormFruiting] = useState(false);
-  const [formQty, setFormQty] = useState("0");
-  const [formTreeType, setFormTreeType] = useState<string>("gala"); // 'gala' | 'golden' | 'granny'
+  const [formFruiting, setFormFruiting] = useState<boolean | null>(null);
+  const [formQty, setFormQty] = useState("");
+  const [formTreeType, setFormTreeType] = useState<string | undefined>(undefined);
+  const knownAppleVariety = formTreeType === "gala" || formTreeType === "golden" || formTreeType === "granny";
 
   // Long press states for quick variety selection
   const [pressTimer, setPressTimer] = useState<any>(null);
@@ -170,61 +179,6 @@ export function PrevisionModule({ parcelId, canEdit }: PrevisionModuleProps) {
     return currentIndex + indexInSection - 1;
   };
 
-  // Variety Statistics Breakdown (Pommier only)
-  const varietyStats = useMemo(() => {
-    let galaTrees = 0;
-    let galaFruiting = 0;
-    let galaQty = 0;
-
-    let goldenTrees = 0;
-    let goldenFruiting = 0;
-    let goldenQty = 0;
-
-    let grannyTrees = 0;
-    let grannyFruiting = 0;
-    let grannyQty = 0;
-
-    for (let l = 1; l <= totalLines; l++) {
-      let currentIndex = 1;
-      for (let s = 1; s <= totalSections; s++) {
-        const count = configsMap.get(`${l}-${s}`) ?? 8;
-        for (let t = currentIndex; t < currentIndex + count; t++) {
-          const pred = predictionMap.get(`${l}-${t}`);
-          const type = pred?.treeType || "gala";
-          const isFruiting = pred?.isFruiting || false;
-          const qty = isFruiting ? pred?.estimatedQty || 0 : 0;
-
-          if (type === "gala") {
-            galaTrees++;
-            if (isFruiting) {
-              galaFruiting++;
-              galaQty += qty;
-            }
-          } else if (type === "golden") {
-            goldenTrees++;
-            if (isFruiting) {
-              goldenFruiting++;
-              goldenQty += qty;
-            }
-          } else if (type === "granny") {
-            grannyTrees++;
-            if (isFruiting) {
-              grannyFruiting++;
-              grannyQty += qty;
-            }
-          }
-        }
-        currentIndex += count;
-      }
-    }
-
-    return {
-      gala: { trees: galaTrees, fruiting: galaFruiting, qty: galaQty },
-      golden: { trees: goldenTrees, fruiting: goldenFruiting, qty: goldenQty },
-      granny: { trees: grannyTrees, fruiting: grannyFruiting, qty: grannyQty },
-    };
-  }, [configsMap, predictionMap]);
-
   // Fruit symbol based on parcel type
   const fruitIcon = parcel?.type === "pommier" ? "🍏" : parcel?.type === "nectarine" ? "🍑" : "🫒";
   const speciesLabel = parcel?.type === "pommier" ? "Pommes" : parcel?.type === "nectarine" ? "Nectarines" : "Olives";
@@ -235,9 +189,9 @@ export function PrevisionModule({ parcelId, canEdit }: PrevisionModuleProps) {
     if (!canEdit) return;
     const key = `${line}-${tree}`;
     const cur = predictionMap.get(key);
-    setFormFruiting(cur ? cur.isFruiting : false);
-    setFormQty(cur ? String(cur.estimatedQty) : "0");
-    setFormTreeType(cur?.treeType ?? "gala");
+    setFormFruiting(cur ? cur.isFruiting : null);
+    setFormQty(cur ? String(cur.estimatedQty) : "");
+    setFormTreeType(cur?.treeType ?? undefined);
     setEditingTree({ lineNumber: line, treeNumber: tree });
   };
 
@@ -281,269 +235,46 @@ export function PrevisionModule({ parcelId, canEdit }: PrevisionModuleProps) {
     }
   };
 
-  const handleSelectVariety = (variety: string) => {
-    if (!varietySelectionTree) return;
+  const handleSelectVariety = async (variety: string) => {
+    if (!varietySelectionTree||!canEdit) return;
     const { lineNumber, treeNumber } = varietySelectionTree;
     const key = `${lineNumber}-${treeNumber}`;
     const cur = predictionMap.get(key);
 
-    upsertPrediction({
-      parcelId,
-      lineNumber,
-      treeNumber,
-      isFruiting: cur ? cur.isFruiting : false,
-      estimatedQty: cur ? cur.estimatedQty : 0,
-      treeType: variety,
+    if(!cur){
+      // Variety alone cannot establish fruiting status or quantity.
+      handleOpenEdit(lineNumber,treeNumber);
+      setFormTreeType(variety);
+      setVarietySelectionTree(null);
+      return;
+    }
+    const saved=await upsertPrediction({
+      parcelId,lineNumber,treeNumber,isFruiting:cur.isFruiting,estimatedQty:cur.estimatedQty,treeType:variety,
     });
-
-    toast.success(`Variété modifiée pour L${lineNumber}-A${treeNumber} : ${variety === "gala" ? "Gala One®" : variety === "golden" ? "Golden Delicious" : "Granny Smith"
+    if(!saved){toast.error("Enregistrement non confirmé. Vérifiez le cache ou le brouillon.");return;}
+    toast.success(`Brouillon de variété enregistré, synchronisation à confirmer pour L${lineNumber}-A${treeNumber} : ${variety === "gala" ? "Gala One®" : variety === "golden" ? "Golden Delicious" : "Granny Smith"
       }`);
     setVarietySelectionTree(null);
   };
 
   const handleExportPDF = () => {
-    const printWindow = window.open("", "_blank");
-    if (!printWindow) {
-      toast.error("Veuillez autoriser les fenêtres pop-up pour exporter le rapport.");
-      return;
-    }
-
-    const title = `Rapport de Prévision - Parcelle ${parcel?.name || parcelId}`;
-    const dateStr = new Date().toLocaleDateString("fr-FR", {
-      year: "numeric",
-      month: "long",
-      day: "numeric",
-      hour: "2-digit",
-      minute: "2-digit",
-    });
-
-    let varietyBreakdownHtml = "";
-    if (parcel?.type === "pommier") {
-      varietyBreakdownHtml = `
-        <div class="card">
-          <h3>Répartition par Variété</h3>
-          <table>
-            <thead>
-              <tr>
-                <th>Variété</th>
-                <th>Arbres Totaux</th>
-                <th>Arbres Fruités</th>
-                <th>Estimation (${unitLabel})</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td><strong>🍎 Gala One®</strong></td>
-                <td>${varietyStats.gala.trees}</td>
-                <td>${varietyStats.gala.fruiting}</td>
-                <td>${varietyStats.gala.qty.toLocaleString("fr-FR")} ${unitLabel}</td>
-              </tr>
-              <tr>
-                <td><strong>🍏 Golden Delicious</strong></td>
-                <td>${varietyStats.golden.trees}</td>
-                <td>${varietyStats.golden.fruiting}</td>
-                <td>${varietyStats.golden.qty.toLocaleString("fr-FR")} ${unitLabel}</td>
-              </tr>
-              <tr>
-                <td><strong>🍏 Granny Smith</strong></td>
-                <td>${varietyStats.granny.trees}</td>
-                <td>${varietyStats.granny.fruiting}</td>
-                <td>${varietyStats.granny.qty.toLocaleString("fr-FR")} ${unitLabel}</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      `;
-    }
-
-    // Build list of lines with their stats
-    let linesTableHtml = "";
-    for (let l = 1; l <= totalLines; l++) {
-      let lineTotal = 0;
-      let lineFruiting = 0;
-      let lineQty = 0;
-
-      for (let s = 1; s <= totalSections; s++) {
-        const count = configsMap.get(`${l}-${s}`) ?? 8;
-        lineTotal += count;
-        for (let t = 1; t <= count; t++) {
-          const absoluteIndex = getAbsoluteTreeIndex(l, s, t);
-          const pred = predictionMap.get(`${l}-${absoluteIndex}`);
-          if (pred?.isFruiting) {
-            lineFruiting++;
-            lineQty += pred.estimatedQty;
-          }
-        }
-      }
-
-      linesTableHtml += `
-        <tr>
-          <td>Ligne ${l}</td>
-          <td>${lineTotal}</td>
-          <td>${lineFruiting} (${lineTotal > 0 ? Math.round((lineFruiting / lineTotal) * 100) : 0}%)</td>
-          <td>${lineQty.toLocaleString("fr-FR")} ${unitLabel}</td>
-        </tr>
-      `;
-    }
-
-    printWindow.document.write(`
-      <html>
-        <head>
-          <title>${title}</title>
-          <style>
-            body {
-              font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-              color: #1a202c;
-              line-height: 1.5;
-              padding: 40px;
-              max-width: 800px;
-              margin: 0 auto;
-            }
-            .header {
-              text-align: center;
-              border-bottom: 2px solid #10b981;
-              padding-bottom: 20px;
-              margin-bottom: 30px;
-            }
-            .header h1 {
-              margin: 0 0 10px 0;
-              color: #059669;
-              font-size: 24px;
-              text-transform: uppercase;
-              letter-spacing: 1px;
-            }
-            .header p {
-              margin: 5px 0;
-              color: #4a5568;
-              font-size: 14px;
-            }
-            .grid {
-              display: grid;
-              grid-template-columns: repeat(2, 1fr);
-              gap: 20px;
-              margin-bottom: 30px;
-            }
-            .card {
-              border: 1px solid #e2e8f0;
-              border-radius: 12px;
-              padding: 20px;
-              background-color: #f8fafc;
-            }
-            .card h3 {
-              margin-top: 0;
-              color: #2d3748;
-              font-size: 16px;
-              border-bottom: 1px solid #e2e8f0;
-              padding-bottom: 10px;
-              text-transform: uppercase;
-              letter-spacing: 0.5px;
-            }
-            .stats-num {
-              font-size: 28px;
-              font-weight: 800;
-              color: #10b981;
-              margin: 10px 0;
-            }
-            table {
-              width: 100%;
-              border-collapse: collapse;
-              margin-top: 15px;
-            }
-            th, td {
-              border: 1px solid #e2e8f0;
-              padding: 10px;
-              text-align: left;
-              font-size: 13px;
-            }
-            th {
-              background-color: #ecfdf5;
-              color: #065f46;
-              font-weight: 700;
-            }
-            tr:nth-child(even) {
-              background-color: #f8fafc;
-            }
-            .footer {
-              text-align: center;
-              margin-top: 50px;
-              font-size: 12px;
-              color: #a0aec0;
-              border-top: 1px solid #e2e8f0;
-              padding-top: 15px;
-            }
-            @media print {
-              body { padding: 20px; }
-              .card { background-color: #ffffff; border: 1px solid #cbd5e0; }
-              th { background-color: #f7fafc !important; }
-            }
-          </style>
-        </head>
-        <body>
-          <div class="header">
-            <h1>Rapport de Prévision de Récolte</h1>
-            <p><strong>Parcelle :</strong> ${parcel?.name || "Sans nom"} (${parcel?.type || "Non spécifié"})</p>
-            <p><strong>Généré le :</strong> ${dateStr}</p>
-          </div>
-
-          <div class="grid">
-            <div class="card">
-              <h3>Statistiques Générales</h3>
-              <p><strong>Arbres Totaux :</strong> ${totalTrees.toLocaleString("fr-FR")}</p>
-              <p><strong>Arbres Fruités :</strong> ${stats.fruitingCount.toLocaleString("fr-FR")} (${stats.pctFruiting.toFixed(1)}%)</p>
-              <p><strong>Rendement Moyen :</strong> ${stats.avgQty.toFixed(1)} ${unitLabel}/arbre</p>
-              <div class="stats-num">${stats.totalQty.toLocaleString("fr-FR")} ${unitLabel}</div>
-            </div>
-            
-            ${varietyBreakdownHtml || `
-              <div class="card">
-                <h3>Espèce de culture</h3>
-                <p><strong>Type :</strong> ${speciesLabel}</p>
-                <p><strong>Unité de mesure :</strong> ${unitPreference === "kg" ? "Kilogrammes (kg)" : "Nombre de fruits"}</p>
-              </div>
-            `}
-          </div>
-
-          <div class="card">
-            <h3>Détails par Ligne de Culture</h3>
-            <table>
-              <thead>
-                <tr>
-                  <th>Ligne</th>
-                  <th>Arbres Configurés</th>
-                  <th>Arbres Fruités (%)</th>
-                  <th>Estimation Récolte</th>
-                </tr>
-              </thead>
-              <tbody>
-                ${linesTableHtml}
-              </tbody>
-            </table>
-          </div>
-
-          <div class="footer">
-            <p>Doula Agro - Système de Gestion Agricole Intelligent</p>
-          </div>
-
-          <script>
-            window.onload = function() {
-              setTimeout(function() {
-                window.print();
-              }, 500);
-            }
-          </script>
-        </body>
-      </html>
-    `);
+    const printWindow=window.open("","_blank");
+    if(!printWindow){toast.error("Veuillez autoriser les fenêtres pop-up pour exporter le rapport.");return;}
+    const esc=(v:unknown)=>String(v??"Non renseigné").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]!));
+    const rows=predictions.map(p=>`<tr><td>${esc(p.lineNumber)}</td><td>${esc(p.treeNumber)}</td><td>${esc(p.treeType)}</td><td>${p.isFruiting?"Fruité saisi":"Non fruité saisi"}</td><td>${esc(p.estimatedQty)}</td></tr>`).join("");
+    printWindow.document.write(`<!DOCTYPE html><html lang="fr"><head><meta charset="utf-8"><title>Prévisions enregistrées — extrait non qualifié</title><style>body{font-family:system-ui;padding:24px}table{border-collapse:collapse;width:100%}th,td{border:1px solid #bbb;padding:6px}h1{font-size:20px}</style></head><body><h1>Prévisions enregistrées — extrait non qualifié</h1><p>Parcelle : ${esc(parcel?.name||parcelId)}</p><p>${predictionView.status==="local-history"?"Cache local historique non attribué, non rapproché du serveur.":"Lecture serveur de la session, sans preuve de campagne complète."} Unité et couverture non attestées. Total, rendement et répartition complète non calculés. Aucune ligne absente n'est présentée comme zéro.</p><table><thead><tr><th>Ligne</th><th>Arbre</th><th>Variété saisie</th><th>État saisi</th><th>Quantité brute enregistrée (unité non attestée)</th></tr></thead><tbody>${rows||'<tr><td colspan="5">Aucune ligne disponible — prévision non qualifiée</td></tr>'}</tbody></table><script>window.onload=function(){setTimeout(function(){window.print()},300)}</script></body></html>`);
     printWindow.document.close();
   };
 
   // Save single tree prediction
-  const handleSaveTree = () => {
-    if (!editingTree) return;
+  const handleSaveTree = async () => {
+    if (!editingTree||!canEdit) return;
+    if(formFruiting===null){toast.error("Indiquez explicitement si l’arbre est fruité.");return;}
     const isFruiting = formFruiting;
-    const estimatedQty = isFruiting ? parseFloat(formQty) || 0 : 0;
+    const estimatedQty = isFruiting ? parsePredictionQty(formQty) : 0;
+    if(estimatedQty===null){toast.error("Saisissez une quantité valide, y compris zéro si confirmé.");return;}
 
-    upsertPrediction({
+    const saved=await upsertPrediction({
       parcelId,
       lineNumber: editingTree.lineNumber,
       treeNumber: editingTree.treeNumber,
@@ -552,7 +283,8 @@ export function PrevisionModule({ parcelId, canEdit }: PrevisionModuleProps) {
       treeType: formTreeType,
     });
 
-    toast.success(`Arbre L${editingTree.lineNumber}-A${editingTree.treeNumber} mis à jour.`);
+    if(!saved){toast.error("Enregistrement non confirmé. Cache ou brouillon à vérifier.");return;}
+    toast.success(`Brouillon L${editingTree.lineNumber}-A${editingTree.treeNumber} enregistré. Synchronisation à confirmer.`);
     setEditingTree(null);
   };
 
@@ -562,19 +294,20 @@ export function PrevisionModule({ parcelId, canEdit }: PrevisionModuleProps) {
   };
 
   // Batch actions at section level
-  const applySectionBatchAction = (action: "mark-all" | "clear-all" | "set-qty") => {
-    if (!batchOpen) return;
+  const applySectionBatchAction = async (action: "mark-all" | "clear-all" | "set-qty") => {
+    if (!batchOpen||!canEdit) return;
     const sectionNum = batchOpen.sectionNumber;
     const sec = selectedLineSections.find((s) => s.sectionNumber === sectionNum);
     if (!sec) return;
 
     const newBatch: Omit<ParcelPrediction, "id">[] = [];
-    const qty = action === "mark-all" ? (unitPreference === "kg" ? 30 : 150) : action === "set-qty" ? parseFloat(batchQty) || 0 : 0;
+    const qty = action === "clear-all" ? 0 : parsePredictionQty(batchQty);
+    if(qty===null){toast.error("Saisissez une quantité valide par arbre.");return;}
     const isFruiting = action !== "clear-all";
 
     for (let t = sec.startTreeIndex; t < sec.startTreeIndex + sec.treeCount; t++) {
       const curTree = predictionMap.get(`${selectedLine}-${t}`);
-      const curType = curTree?.treeType ?? "gala";
+      const curType = curTree?.treeType ?? undefined;
 
       newBatch.push({
         parcelId,
@@ -586,8 +319,8 @@ export function PrevisionModule({ parcelId, canEdit }: PrevisionModuleProps) {
       });
     }
 
-    upsertPredictionsBatch(newBatch);
-    toast.success(`Section ${String(sectionNum).padStart(2, "0")} mise à jour avec succès.`);
+    if(!await upsertPredictionsBatch(newBatch)){toast.error("Enregistrement groupé non confirmé.");return;}
+    toast.success(`Brouillon section ${String(sectionNum).padStart(2, "0")} enregistré. Synchronisation à confirmer.`);
     setBatchOpen(null);
   };
 
@@ -611,7 +344,7 @@ export function PrevisionModule({ parcelId, canEdit }: PrevisionModuleProps) {
         label: "Granny"
       };
     }
-    // Gala (default)
+    // Gala (called only for the three supported, explicitly recorded varieties)
     return {
       icon: isFruiting ? "🍎" : "🌳",
       bgClass: isFruiting
@@ -623,19 +356,31 @@ export function PrevisionModule({ parcelId, canEdit }: PrevisionModuleProps) {
 
   return (
     <div className="space-y-4">
+      <Card className="p-3">
+        <p role="status" className="font-bold">Prévision non qualifiée : {predictionView.status==="local-history"?"cache local historique non attribué, non rapproché du serveur.":predictionView.status==="server-records"?"lignes serveur de la session, couverture non attestée.":predictionView.status==="empty-server"?"aucune ligne renvoyée, pas une estimation nulle.":predictionView.status==="invalid-cache"?"cache historique illisible, conservé sans modification.":"lecture serveur partielle ou indisponible."}</p>
+        <p>Unités et couverture non attestées. Total, rendement et répartition complète non qualifiés. Le plan de saisie est indicatif.</p>
+        {!predictionView.editable&&<p>Édition indisponible tant que les données ne peuvent être préservées.</p>}
+        <Button type="button" variant="outline" onClick={()=>void fetchPredictionSnapshot()}>Actualiser la lecture</Button>
+        {predictionView.status==="local-history"&&<details>
+          <summary>Lecture serveur distincte — jamais fusionnée avec le cache local</summary>
+          {predictionView.remoteStatus==="complete"?
+           predictionView.remoteRows?.length?<ul>{predictionView.remoteRows.map(p=><li key={p.id}>L{p.lineNumber}-A{p.treeNumber} : {p.isFruiting?"Fruité saisi":"Non fruité saisi"}, quantité brute {p.estimatedQty} (unité non attestée)</li>)}</ul>:<p>Aucune ligne renvoyée ; prévision non qualifiée, cache local intact.</p>
+           :<p>Observation serveur partielle ou indisponible.</p>}
+        </details>}
+      </Card>
       {/* 1. Header Summary Stats Cards */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5">
         <Card className="p-3 shadow-xs">
-          <span className="text-[10px] font-bold text-muted-foreground uppercase">Arbres Totaux</span>
+          <span className="text-[10px] font-bold text-muted-foreground uppercase">Emplacements indicatifs</span>
           <p className="font-mono font-black text-base text-foreground mt-0.5">
             {totalTrees.toLocaleString("fr-FR")}
           </p>
-          <span className="text-[9px] text-muted-foreground">Configuration totale</span>
+          <span className="text-[9px] text-muted-foreground">Plan à confirmer</span>
         </Card>
         <Card className="p-3 shadow-xs">
-          <span className="text-[10px] font-bold text-muted-foreground uppercase">Porteurs de Fruits</span>
+          <span className="text-[10px] font-bold text-muted-foreground uppercase">Arbres fruités saisis</span>
           <p className="font-mono font-black text-base text-primary mt-0.5">
-            {stats.fruitingCount.toLocaleString("fr-FR")} <span className="text-xs font-normal text-muted-foreground">({stats.pctFruiting.toFixed(0)}%)</span>
+            {predictions.length?stats.fruitingCount.toLocaleString("fr-FR"):"—"} <span className="text-xs font-normal text-muted-foreground">saisis</span>
           </p>
           <span className="text-[9px] text-muted-foreground">Arbres identifiés</span>
         </Card>
@@ -653,14 +398,14 @@ export function PrevisionModule({ parcelId, canEdit }: PrevisionModuleProps) {
             </Button>
           </div>
           <p className="font-mono font-black text-base text-emerald-600 dark:text-emerald-400 mt-0.5 truncate">
-            {stats.totalQty.toLocaleString("fr-FR")} <span className="text-xs font-normal text-muted-foreground">{unitLabel}</span>
+            Non qualifié
           </p>
           <span className="text-[9px] text-muted-foreground">Prévision ({unitPreference.toUpperCase()})</span>
         </Card>
         <Card className="p-3 shadow-xs relative">
           <span className="text-[10px] font-bold text-muted-foreground uppercase">Rendement Moyen</span>
           <p className="font-mono font-black text-base text-amber-600 mt-0.5 truncate">
-            {stats.avgQty.toFixed(1)} <span className="text-xs font-normal text-muted-foreground">{unitLabel}/arbre</span>
+            Non qualifié
           </p>
           <span className="text-[9px] text-muted-foreground">Par arbre productif</span>
         </Card>
@@ -685,69 +430,15 @@ export function PrevisionModule({ parcelId, canEdit }: PrevisionModuleProps) {
             size="sm"
             className="rounded-lg text-[10px] h-7 px-2 font-bold uppercase gap-1 bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold"
           >
-            <Calculator className="h-3.5 w-3.5" /> Exporter PDF
+            <Calculator className="h-3.5 w-3.5" /> Exporter extrait PDF
           </Button>
         </div>
       </div>
 
-      {/* Variety Stats Card (Pommier only) */}
-      {parcel?.type === "pommier" && (
-        <Card className="p-3.5 space-y-3">
-          <h4 className="text-xs font-black uppercase tracking-wider text-muted-foreground">
-            Répartition par Variété (Pommier)
-          </h4>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            {/* Gala */}
-            <div className="flex items-center justify-between p-2.5 rounded-xl border border-red-500/20 bg-red-500/5">
-              <div className="flex items-center gap-2">
-                <span className="text-xl">🍎</span>
-                <div>
-                  <p className="text-[11px] font-bold text-red-800 dark:text-red-300">Gala One®</p>
-                  <p className="text-[9px] text-muted-foreground">
-                    {varietyStats.gala.trees} arbres ({varietyStats.gala.fruiting} fruités)
-                  </p>
-                </div>
-              </div>
-              <p className="font-mono font-black text-xs text-red-700 dark:text-red-400">
-                {varietyStats.gala.qty.toLocaleString("fr-FR")} {unitLabel}
-              </p>
-            </div>
-
-            {/* Golden */}
-            <div className="flex items-center justify-between p-2.5 rounded-xl border border-amber-500/20 bg-amber-500/5">
-              <div className="flex items-center gap-2">
-                <span className="text-xl">🍏</span>
-                <div>
-                  <p className="text-[11px] font-bold text-amber-800 dark:text-amber-300">Golden Delicious</p>
-                  <p className="text-[9px] text-muted-foreground">
-                    {varietyStats.golden.trees} arbres ({varietyStats.golden.fruiting} fruités)
-                  </p>
-                </div>
-              </div>
-              <p className="font-mono font-black text-xs text-amber-700 dark:text-amber-400">
-                {varietyStats.golden.qty.toLocaleString("fr-FR")} {unitLabel}
-              </p>
-            </div>
-
-            {/* Granny */}
-            <div className="flex items-center justify-between p-2.5 rounded-xl border border-emerald-500/20 bg-emerald-500/5">
-              <div className="flex items-center gap-2">
-                <span className="text-xl">🍏</span>
-                <div>
-                  <p className="text-[11px] font-bold text-emerald-800 dark:text-emerald-300">Granny Smith</p>
-                  <p className="text-[9px] text-muted-foreground">
-                    {varietyStats.granny.trees} arbres ({varietyStats.granny.fruiting} fruités)
-                  </p>
-                </div>
-              </div>
-              <p className="font-mono font-black text-xs text-emerald-700 dark:text-emerald-400">
-                {varietyStats.granny.qty.toLocaleString("fr-FR")} {unitLabel}
-              </p>
-            </div>
-          </div>
-        </Card>
-      )}
-
+      {parcel?.type==="pommier"&&<Card className="p-3.5">
+        <p>Variétés enregistrées (partiel, sans total supposé)</p>
+        {["gala","golden","granny"].map(v=><p key={v}>{v} : {predictions.some(p=>p.treeType===v)?predictions.filter(p=>p.treeType===v).length:"—"} lignes saisies</p>)}
+      </Card>}
       {/* 2. Line Selector */}
       <Card className="p-3 space-y-3">
         <div>
@@ -778,7 +469,7 @@ export function PrevisionModule({ parcelId, canEdit }: PrevisionModuleProps) {
               >
                 <span>Ligne {line}</span>
                 <span className={`text-[9px] font-normal mt-0.5 ${selectedLine === line ? "text-primary-foreground/80" : "text-muted-foreground"}`}>
-                  {lineFruiting}/{lineTotal} {fruitIcon}
+                  {predictions.some(p=>p.lineNumber===line)?lineFruiting:"—"} saisis {fruitIcon}
                 </span>
               </button>
             );
@@ -808,7 +499,7 @@ export function PrevisionModule({ parcelId, canEdit }: PrevisionModuleProps) {
                     Section {sectionNumStr}
                   </span>
                   <span className="text-xs text-muted-foreground">
-                    ({sectionFruitingCount} / {sec.treeCount} {fruitIcon})
+                    ({predictions.some(p=>p.lineNumber===selectedLine&&p.treeNumber>=sec.startTreeIndex&&p.treeNumber<sec.startTreeIndex+sec.treeCount)?sectionFruitingCount:"—"} saisis {fruitIcon})
                   </span>
                 </div>
 
@@ -834,7 +525,7 @@ export function PrevisionModule({ parcelId, canEdit }: PrevisionModuleProps) {
                       size="sm"
                       onClick={() => {
                         setBatchOpen({ sectionNumber: sec.sectionNumber });
-                        setBatchQty(unitPreference === "kg" ? "30" : "150");
+                        setBatchQty("");
                       }}
                       className="rounded-lg text-[10px] h-7 px-2 font-bold gap-1 border-primary/20 text-primary hover:bg-primary/5"
                     >
@@ -851,7 +542,7 @@ export function PrevisionModule({ parcelId, canEdit }: PrevisionModuleProps) {
                   const pred = predictionMap.get(key);
                   const isFruiting = pred ? pred.isFruiting : false;
                   const qty = pred ? pred.estimatedQty : 0;
-                  const currentType = pred?.treeType || "gala";
+                  const currentType = pred?.treeType;
 
                   // Styles depending on parcel species
                   let currentIcon = isFruiting ? fruitIcon : "🌳";
@@ -860,7 +551,7 @@ export function PrevisionModule({ parcelId, canEdit }: PrevisionModuleProps) {
                     : "bg-muted/10 border-input text-muted-foreground hover:bg-muted/20";
                   let varietyBadge = "";
 
-                  if (parcel?.type === "pommier") {
+                  if (parcel?.type === "pommier" && (currentType==="gala"||currentType==="golden"||currentType==="granny")) {
                     const style = getPommierTreeStyle(isFruiting, currentType);
                     currentIcon = style.icon;
                     bgClass = style.bgClass;
@@ -880,7 +571,7 @@ export function PrevisionModule({ parcelId, canEdit }: PrevisionModuleProps) {
                         }`}
                     >
                       <span className="text-[9px] font-bold">A-{treeIdx}</span>
-                      <div className="my-1 text-sm">{currentIcon}</div>
+                      <div className="my-1 text-sm">{pred?currentIcon:"?"}</div>
 
                       {/* Variety Indicator */}
                       {varietyBadge && (
@@ -889,10 +580,10 @@ export function PrevisionModule({ parcelId, canEdit }: PrevisionModuleProps) {
                         </span>
                       )}
 
-                      {isFruiting ? (
-                        <span className="text-[9px] font-black font-mono">{qty} {unitLabel}</span>
+                      {!pred?<span className="text-[9px]">Non renseigné</span>:isFruiting ? (
+                        <span className="text-[9px] font-black font-mono">{qty} (unité ?)</span>
                       ) : (
-                        <span className="text-[9px] opacity-60">—</span>
+                        <span className="text-[9px] opacity-60">Non fruité saisi</span>
                       )}
                     </button>
                   );
@@ -913,15 +604,19 @@ export function PrevisionModule({ parcelId, canEdit }: PrevisionModuleProps) {
           </DialogHeader>
 
           <div className="space-y-4 py-2 text-xs">
+            {editingTree&&!predictionMap.has(`${editingTree.lineNumber}-${editingTree.treeNumber}`)&&<p>Arbre non renseigné : les valeurs proposées sont des champs de saisie à confirmer, pas des données enregistrées.</p>}
             {/* Tree Variety Selection (For Apples/Pommier only) */}
             {parcel?.type === "pommier" && (
               <div className="space-y-1.5 border-b pb-3">
                 <Label className="font-bold">Variété d'arbre (Pommier)</Label>
                 <select
-                  value={formTreeType}
-                  onChange={(e) => setFormTreeType(e.target.value)}
+                  aria-label="Variété de l’arbre"
+                  value={formTreeType??""}
+                  onChange={(e) => setFormTreeType(e.target.value||undefined)}
                   className="mt-1 w-full rounded-xl border border-input bg-background px-3 py-2 text-sm outline-none"
                 >
+                  <option value="">Non renseignée</option>
+                  {formTreeType&&!knownAppleVariety&&<option value={formTreeType}>{formTreeType} (variété enregistrée)</option>}
                   <option value="gala">Gala One®</option>
                   <option value="golden">Golden Delicious</option>
                   <option value="granny">Granny Smith</option>
@@ -935,23 +630,26 @@ export function PrevisionModule({ parcelId, canEdit }: PrevisionModuleProps) {
                 <Label className="font-bold">Porteur de fruits ({speciesLabel})</Label>
                 <p className="text-[10px] text-muted-foreground">Est-ce que cet arbre est actuellement fruité ?</p>
               </div>
-              <input
-                type="checkbox"
-                checked={formFruiting}
-                onChange={(e) => setFormFruiting(e.target.checked)}
-                className="w-5 h-5 accent-primary cursor-pointer"
-              />
+              <select aria-label="État fruité" value={formFruiting===null?"":String(formFruiting)}
+                onChange={e=>setFormFruiting(e.target.value===""?null:e.target.value==="true")}
+                className="rounded-xl border border-input bg-background px-2 py-2">
+                <option value="">Non renseigné</option>
+                <option value="true">Fruité</option>
+                <option value="false">Non fruité</option>
+              </select>
             </div>
 
             {parcel?.type === "pommier" && (
               <div className="border-b pb-3 pt-1">
                 <Button
                   onClick={() => setScannerOpen(true)}
+                  disabled={!knownAppleVariety}
                   className="w-full rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 text-white font-bold gap-2 text-xs py-5 hover:from-emerald-700 hover:to-teal-700 shadow-md"
                 >
                   <Cpu className="h-4 w-4" />
                   Compteur Intelligent (Photo/Vidéo IA)
                 </Button>
+                {!knownAppleVariety&&<p>Sélectionnez une variété de pomme reconnue avant le compteur.</p>}
               </div>
             )}
 
@@ -1000,7 +698,7 @@ export function PrevisionModule({ parcelId, canEdit }: PrevisionModuleProps) {
             </p>
 
             <div className="space-y-1.5 pt-1">
-              <Label className="font-bold">Quantité estimée par défaut ({unitLabel})</Label>
+              <Label className="font-bold">Quantité estimée à confirmer par arbre ({unitLabel})</Label>
               <div className="flex items-center gap-2">
                 <Input
                   type="number"
@@ -1090,7 +788,7 @@ export function PrevisionModule({ parcelId, canEdit }: PrevisionModuleProps) {
         </DialogContent>
       </Dialog>
 
-      {editingTree && (
+      {editingTree && knownAppleVariety && formTreeType && (
         <FruitScannerModal
           isOpen={scannerOpen}
           onClose={() => setScannerOpen(false)}
