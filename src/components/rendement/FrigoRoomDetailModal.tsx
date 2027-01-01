@@ -37,9 +37,9 @@ interface Props {
   room: RoomSummary;
   gridOverrides: FrigoRoomGridOverrides;
   onClose: () => void;
-  onUpdateMeta: (code: FrigoRoomCode, patch: Partial<FrigoRoomMeta>) => void;
-  onUpdateStackCells: (code: FrigoRoomCode, patch: Record<string, FrigoStackCell>) => void;
-  onResetGrid: (code: FrigoRoomCode) => void;
+  onUpdateMeta: (code: FrigoRoomCode, patch: Partial<FrigoRoomMeta>) => boolean;
+  onUpdateStackCells: (code: FrigoRoomCode, patch: Record<string, FrigoStackCell>) => boolean;
+  onResetGrid: (code: FrigoRoomCode) => boolean;
   onAddEntryForRoom: (code: FrigoRoomCode) => void;
   onAddExitForRoom: (code: FrigoRoomCode) => void;
   isAr: boolean;
@@ -195,7 +195,7 @@ export function FrigoRoomDetailModal({
         };
       }
     }
-    onUpdateStackCells(room.code, patch);
+    if(!onUpdateStackCells(room.code, patch))return;
     toast.success(
       isAr
         ? `تم تخصيص الجزيرة (${vSpec.label} · ${brushFarmer})`
@@ -473,7 +473,7 @@ export function FrigoRoomDetailModal({
                     <button
                       type="button"
                       onClick={() => {
-                        onResetGrid(room.code);
+                        if(!onResetGrid(room.code))return;
                         setSelectedKeys([]);
                         toast.success(isAr ? "تمت إعادة التوزيع حسب الدفعات" : "Plan réinitialisé selon les lots.");
                       }}
