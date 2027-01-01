@@ -47,5 +47,7 @@ if [ -z "$MANIFEST_TREE" ] || grep -Fq "android.permission.INTERNET" <<< "$MANIF
   echo "Refus : déclaration réseau détectée ou manifest APK illisible."
   exit 1
 fi
+python3 -I .github/scripts/verify-isolated-apk-manifest.py <<< "$MANIFEST_TREE"
+echo "PASS: APK TEST sans permission INTERNET (permissions et arbre binaire)."
 adb install -r "$APK"
 "$maestro" test .maestro/00-isolated-launch-smoke.yaml --debug-output maestro-isolated-debug
