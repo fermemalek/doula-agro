@@ -6,6 +6,7 @@ const state = vi.hoisted(() => ({
   authCallbacks: [] as ((event: string) => void)[],
   realtimeCallbacks: [] as ((payload: unknown) => void)[],
   insertMarkerAfterMissingRead: false,
+  subject:"FICTIVE-A",countOverride:null as number|null,switchOnRead:false,
 }));
 vi.mock("react", () => ({ useCallback: (fn: unknown) => fn, useState: (fn: any) => [typeof fn === "function" ? fn() : fn, vi.fn()], useEffect: vi.fn() }));
 vi.mock("@/lib/notifications-native", () => ({ syncScheduledRemindersToNative: vi.fn() }));
@@ -18,7 +19,7 @@ vi.mock("../lib/offline/sync-engine", () => ({ enqueueOp: vi.fn() }));
 vi.mock("@/integrations/supabase/client", () => ({
   supabase: {
     auth: {
-      getSession: async () => ({ data: { session: { fixture: true } } }),
+      getSession: async () => ({ data: { session: { fixture: true, user:{id:state.subject} } } }),
       onAuthStateChange: (callback: any) => { state.authCallbacks.push(callback); }
     },
     channel: () => ({
@@ -28,7 +29,7 @@ vi.mock("@/integrations/supabase/client", () => ({
       if (table !== "supplier_purchases") throw new Error("Unexpected table");
       return {
         select: () => ({
-          order: async () => ({ data: [...state.rows.values()].map(row => ({ ...row })), error: null }),
+          order: async () => {const data=[...state.rows.values()].map(row=>({...row}));const result={data,error:null,count:state.countOverride??data.length};if(state.switchOnRead)state.subject="FICTIVE-B";return result},
           eq: (_: string, id: string) => ({
             maybeSingle: async () => {
               const row = state.rows.get(id) ?? null;
@@ -84,7 +85,7 @@ beforeEach(() => {
   cache = new Map([["doula-agrimax-seeded-v1", "1"]]);
   vi.stubGlobal("window", {});
   vi.stubGlobal("localStorage", { getItem: (key: string) => cache.get(key) ?? null, setItem: (key: string, value: string) => cache.set(key, value) });
-  state.insertMarkerAfterMissingRead = false;
+  state.insertMarkerAfterMissingRead = false;state.subject="FICTIVE-A";state.countOverride=null;state.switchOnRead=false;
   state.rows.clear(); state.writes.length = 0; state.authCallbacks.length = 0; state.realtimeCallbacks.length = 0;
   state.rows.set(markerId, { ...marker }); state.rows.set(business.id, { ...business });
 });
@@ -125,17 +126,56 @@ describe("supplier / reminder storage separation", () => {
     expect(store.getSuppliersSnapshot().map(p => p.id)).toEqual([business.id]);
   });
 
-  it("does not upsert stale date during authorized business reconciliation", async () => {
-    state.rows.set(business.id, { ...business, paid_amount: 0 });
-    cache.set("doula-suppliers", JSON.stringify([local({ ...business, paid_amount: 0 }, "1999-01-01")]));
-    const store = await import("../lib/suppliers-store");
-    await settle();
-    expect(state.writes).toEqual([{ method: "update", id: business.id, values: { paid_amount: 1 } }]);
+  it("read and refresh never auto-reconcile declared payment, date or cached rows",async()=>{
+    const original={...business,paid_amount:0};
+    state.rows.set(business.id,original);
+    const cached=JSON.stringify([local(original,"1999-01-01")]);
+    cache.set("doula-suppliers",cached);
+    const store=await import("../lib/suppliers-store");await settle();
+    expect(state.writes).toEqual([]);
+    expect(store.getSuppliersSnapshot()[0].paidAmount).toBe(0);
+    expect(store.getSuppliersSnapshot()[0].purchaseDate).toBe(business.purchase_date);
+    expect(state.rows.get(business.id)).toEqual(original);
+    expect(state.rows.get(markerId)).toEqual(marker);
+    expect(cache.get("doula-suppliers")).toBe(cached);
+    state.authCallbacks.forEach(fn=>fn("SIGNED_IN"));await settle();
+    expect(state.writes).toEqual([]);expect(cache.get("doula-suppliers")).toBe(cached);
+  });
+
+  it("explicit legacy realignment is still explicit only, with mock payment and unchanged date",async()=>{
+    state.rows.set(business.id,{...business,paid_amount:0});
+    const store=await import("../lib/suppliers-store");await settle();
+    expect(state.writes).toEqual([]);
+    store.useSupplierActions().realignPurchases();await settle();
+    expect(state.writes).toEqual([{method:"update",id:business.id,values:{paid_amount:1}}]);
     expect(state.rows.get(business.id).purchase_date).toBe(business.purchase_date);
-    expect(store.getSuppliersSnapshot()[0].paidAmount).toBe(1);
-    state.authCallbacks.forEach(fn => fn("SIGNED_IN"));
-    await settle();
-    expect(state.writes).toHaveLength(1);
+    expect(state.rows.get(markerId)).toEqual(marker);
+  });
+
+  it("empty or incomplete GET does not erase local cache or inject seeds",async()=>{
+    const cached=JSON.stringify([local(business)]);
+    cache.set("doula-suppliers",cached);state.rows.clear();
+    const store=await import("../lib/suppliers-store");await settle();
+    expect(store.getSuppliersSnapshot().map(p=>p.id)).toEqual([business.id]);
+    expect(cache.get("doula-suppliers")).toBe(cached);expect(state.writes).toEqual([]);
+    state.rows.set(business.id,{...business});state.countOverride=2;
+    await store.fetchOnline();expect(store.useSupplierReadNotice()).toBe("incomplete");
+    expect(cache.get("doula-suppliers")).toBe(cached);expect(state.writes).toEqual([]);
+  });
+
+  it("empty new store has no auto seed or cache write",async()=>{
+    state.rows.clear();const store=await import("../lib/suppliers-store");await settle();
+    expect(store.getSuppliersSnapshot()).toEqual([]);
+    expect(cache.has("doula-suppliers")).toBe(false);expect(state.writes).toEqual([]);
+  });
+
+  it("late response after actor change cannot overwrite active raw cache",async()=>{
+    const cached=JSON.stringify([local({...business,paid_amount:0})]);
+    cache.set("doula-suppliers",cached);state.switchOnRead=true;
+    const store=await import("../lib/suppliers-store");await settle();
+    expect(store.getSuppliersSnapshot()[0].paidAmount).toBe(0);
+    expect(cache.get("doula-suppliers")).toBe(cached);expect(state.writes).toEqual([]);
+    expect(store.useSupplierReadNotice()).toBe("incomplete");
   });
 
   it("does not overwrite a marker initialized concurrently by another device", async () => {

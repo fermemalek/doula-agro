@@ -1,11 +1,9 @@
 import { useEffect, useState, useCallback } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { enqueueOp } from "./offline/sync-engine";
-import { AGRIMAX_PURCHASES } from "@/data/agrimax-purchases";
 import { matchProductName } from "@/lib/stock-alerts";
 
 const KEY = "doula-suppliers";
-const AGRIMAX_SEED_KEY = "doula-agrimax-seeded-v1";
 
 export interface SupplierPurchase {
   id: string;
@@ -23,6 +21,15 @@ export interface SupplierPurchase {
 }
 
 let purchases: SupplierPurchase[] = [];
+let readGeneration=0, localRevision=0;
+let readNotice:"historical"|"declared"|"incomplete"="historical";
+function notifyRead(){listeners.forEach(l=>l());}
+function readState(value:typeof readNotice){readNotice=value;notifyRead();}
+export function useSupplierReadNotice(){
+ const [notice,setNotice]=useState(readNotice);
+ useEffect(()=>{const fn=()=>setNotice(readNotice);listeners.add(fn);fn();return()=>{listeners.delete(fn)}},[]);
+ return notice;
+}
 const listeners = new Set<() => void>();
 
 function mapFromDb(dbItem: any): SupplierPurchase {
@@ -202,32 +209,6 @@ export function reconcilePurchases(sourceList: SupplierPurchase[]): { clean: Sup
   return { clean: list, changedItems };
 }
 
-function ensureAgrimaxPurchases(sourceList: SupplierPurchase[], authoritative = false): { merged: SupplierPurchase[]; added: SupplierPurchase[] } {
-  const existingIds = new Set(sourceList.map((p) => p.id));
-  const added: SupplierPurchase[] = [];
-
-  const alreadySeeded = typeof window !== "undefined" && localStorage.getItem(AGRIMAX_SEED_KEY) === "1";
-  const hasAnyAgrimax = sourceList.some((p) => p.id.startsWith("agrimax-"));
-
-  // Injecter les achats Agrimax s'ils n'ont pas encore été initialisés ou si aucun achat Agrimax n'est présent
-  if (!alreadySeeded || !hasAnyAgrimax) {
-    for (const item of AGRIMAX_PURCHASES) {
-      if (!existingIds.has(item.id)) {
-        added.push({ ...item });
-      }
-    }
-    if (authoritative && typeof window !== "undefined") {
-      localStorage.setItem(AGRIMAX_SEED_KEY, "1");
-    }
-  }
-
-  if (added.length === 0) {
-    return { merged: sourceList, added: [] };
-  }
-
-  return { merged: [...sourceList, ...added], added };
-}
-
 export function getSuppliersSnapshot(): SupplierPurchase[] {
   return [...purchases];
 }
@@ -245,11 +226,10 @@ function load() {
     purchases = [];
   }
 
-  // Local cache may be stale. Loading it must never delete or overwrite cloud rows.
-  // Keep the existing business view and defer migration writes until a successful fetch.
-  const { clean } = cleanBuggyPurchases(purchases);
-  const { merged } = ensureAgrimaxPurchases(clean);
-  purchases = reconcilePurchases(merged).clean;
+  // Retain the legacy historical cache view, without attributing it to a user or
+  // seeding/correcting business values. Its scope and freshness are not qualified.
+  const {clean}=cleanBuggyPurchases(Array.isArray(purchases)?purchases:[]);
+  purchases=clean;
 
 }
 load();
@@ -302,54 +282,39 @@ export function deletePurchasesForReco(recoId: string, recoProductNames?: string
 }
 
 function persist() {
+  ++localRevision;
+  readNotice="historical";
   if (typeof window !== "undefined") {
     localStorage.setItem(KEY, JSON.stringify(purchases));
   }
   listeners.forEach((l) => l());
 }
 
-async function fetchOnline() {
+export async function fetchOnline() {
+  const generation=++readGeneration, revision=localRevision;
   try {
     const { data: sess } = await supabase.auth.getSession();
-    if (!sess?.session) return;
-    const { data: dbData, error } = await supabase
+    if(generation!==readGeneration||revision!==localRevision)return;
+    const subject=sess?.session?.user?.id;
+    if (!subject){readState("incomplete");return;}
+    const { data: dbData, error, count } = await supabase
       .from("supplier_purchases" as any)
-      .select("*")
+      .select("*",{count:"exact"})
       .order("purchase_date" as any, { ascending: false });
-    if (!error && dbData) {
-      const mapped = dbData.map(mapFromDb);
-      // Filtering technical or legacy rows is a presentation operation, not a deletion.
-      const { clean } = cleanBuggyPurchases(mapped);
-      const { clean: reconciled, changedItems } = reconcilePurchases(clean);
-      const { merged: withAgrimax, added: addedAgrimax } = ensureAgrimaxPurchases(reconciled, true);
-
-      purchases = withAgrimax;
-      persist();
-
-      // Existing migrations remain available, but cannot overwrite purchase_date or
-      // recreate existing records. Use only changed reconciliation fields.
-      for (const item of changedItems) {
-        const original = clean.find(p => p.id === item.id);
-        if (original) {
-          const patch = dbChanges(original, item);
-          if (Object.keys(patch).length) {
-            try {
-              await supabase.from("supplier_purchases" as any).update(patch as never).eq("id" as never, item.id as never);
-            } catch { }
-          }
-        }
-      }
-      for (const item of addedAgrimax) {
-        try {
-          await supabase.from("supplier_purchases" as any).upsert(mapToDb(item) as never, {
-            onConflict: "id", ignoreDuplicates: true,
-          });
-        } catch { }
-      }
-    }
-  } catch (err) {
-    console.warn("Erreur lors de la récupération des achats en ligne", err);
-  }
+    const {data:after}=await supabase.auth.getSession();
+    if(generation!==readGeneration||revision!==localRevision)return;
+    if(after?.session?.user?.id!==subject){readState("incomplete");return;}
+    if(error||!Array.isArray(dbData)||typeof count!=="number"||count!==dbData.length){readState("incomplete");return;}
+    const mapped:SupplierPurchase[]=dbData.map(mapFromDb);
+    const {clean}=cleanBuggyPurchases(mapped);
+    const ids=new Set(clean.map(p=>p.id));
+    // Empty/partial results are not evidence that an existing local purchase vanished.
+    if(new Set(mapped.map(p=>p.id)).size!==mapped.length||purchases.some(p=>!ids.has(p.id))){readState("incomplete");return;}
+    purchases=clean;
+    // Pure consultation: no cloud UPDATE/UPSERT and no local cache write or seed.
+    // A raw loaded view does not attest to stock, payment or completeness.
+    readState("declared");
+  }catch{if(generation===readGeneration&&revision===localRevision)readState("incomplete")}
 }
 
 // Lancement de la récupération en arrière-plan au chargement
@@ -357,6 +322,7 @@ fetchOnline();
 
 if (typeof window !== "undefined") {
   supabase.auth.onAuthStateChange((event) => {
+    if(event==="SIGNED_OUT"){++readGeneration;purchases=[];readState("incomplete");return;}
     if (event === "SIGNED_IN" || event === "TOKEN_REFRESHED") {
       void fetchOnline();
     }
@@ -370,31 +336,9 @@ if (typeof window !== "undefined") {
     .on(
       "postgres_changes" as never,
       { event: "*", schema: "public", table: "supplier_purchases" } as never,
-      (payload: any) => {
-        const { eventType, new: newRecord, old: oldRecord } = payload;
-        if (eventType === "INSERT") {
-          const mapped = mapFromDb(newRecord);
-          if (!isTechnicalPurchase(mapped) && !purchases.some((p) => p.id === mapped.id)) {
-            purchases.unshift(mapped);
-            purchases = [...purchases];
-            persist();
-          }
-        } else if (eventType === "UPDATE") {
-          const mapped = mapFromDb(newRecord);
-          const idx = purchases.findIndex((p) => p.id === mapped.id);
-          if (idx >= 0 && !isTechnicalPurchase(mapped)) {
-            purchases[idx] = mapped;
-            purchases = [...purchases];
-            persist();
-          }
-        } else if (eventType === "DELETE") {
-          const idx = purchases.findIndex((p) => p.id === oldRecord.id);
-          if (idx >= 0) {
-            purchases.splice(idx, 1);
-            purchases = [...purchases];
-            persist();
-          }
-        }
+      () => {
+        // Read-only refresh, not a local overwrite based on one unscoped event.
+        void fetchOnline();
       }
     )
     .subscribe();
