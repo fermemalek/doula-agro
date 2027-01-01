@@ -53,7 +53,7 @@ import {
 } from "@/components/ui/dialog";
 import { useDisplayRole } from "@/lib/display-role";
 import { useProducts, useProductActions } from "@/lib/products-store";
-import { useSuppliers, useSupplierActions, type SupplierPurchase, debitProductStock } from "@/lib/suppliers-store";
+import { useSuppliers, useSupplierReadNotice, useSupplierActions, type SupplierPurchase, debitProductStock } from "@/lib/suppliers-store";
 import { checkRecoStock, parsePhytoProductQuantity, safeParseFloat } from "@/lib/stock-alerts";
 import { SPECIES_SUMMARIES } from "@/data/extra_farm_data";
 import { type FertilizerProduct } from "@/data/fertilizers";
@@ -414,6 +414,7 @@ function ProgrammesPage() {
   const products = useProducts();
   const { update: updateProduct, add: addProduct } = useProductActions();
   const purchases = useSuppliers();
+  const supplierReadNotice=useSupplierReadNotice();
   const suppliers = purchases;
   const { addPurchase, updatePurchase, deletePurchase, deleteAllPurchases, realignPurchases } = useSupplierActions();
 
@@ -1030,6 +1031,7 @@ function ProgrammesPage() {
       </div>
 
       {/* TAB 0: PLANNING AGRONOMIQUE */}
+      <p role="status" className="rounded-lg border border-amber-500 p-2 text-xs">{supplierReadNotice==="declared"?"Montants et quantités déclarés : aucune correction automatique ; stock et paiements non certifiés.":"Cache historique ou lecture incomplète : achats et stock non qualifiés. Les données anciennes restent conservées."}</p>
       {effectiveTab === "planning" && (
         <AgronomicPlanningCalendar
           recos={recos}
@@ -1298,19 +1300,19 @@ function ProgrammesPage() {
           {/* Header Summary Dashboard */}
           <div className="grid grid-cols-3 gap-2.5">
             <div className="rounded-2xl border bg-card p-3 shadow-xs">
-              <span className="text-[10px] font-bold text-muted-foreground uppercase">Dépenses Totales</span>
+              <span className="text-[10px] font-bold text-muted-foreground uppercase">Dépenses déclarées</span>
               <p className="font-mono font-black text-sm text-foreground mt-0.5">
                 {formatMoney(supplierSummaries.reduce((sum, s) => sum + s.totalCost, 0))}
               </p>
             </div>
             <div className="rounded-2xl border bg-card p-3 shadow-xs">
-              <span className="text-[10px] font-bold text-muted-foreground uppercase">Montants Versés</span>
+              <span className="text-[10px] font-bold text-muted-foreground uppercase">Montants versés déclarés</span>
               <p className="font-mono font-black text-sm text-emerald-600 dark:text-emerald-400 mt-0.5">
                 {formatMoney(supplierSummaries.reduce((sum, s) => sum + s.paidAmount, 0))}
               </p>
             </div>
             <div className="rounded-2xl border bg-card p-3 shadow-xs relative">
-              <span className="text-[10px] font-bold text-muted-foreground uppercase">Dette Restante</span>
+              <span className="text-[10px] font-bold text-muted-foreground uppercase">Dette calculée sur fiches visibles</span>
               <p className="font-mono font-black text-sm text-destructive mt-0.5">
                 {formatMoney(supplierSummaries.reduce((sum, s) => sum + s.debt, 0))}
               </p>
