@@ -217,43 +217,13 @@ export function PhytoHistoryModal({
   const [dismissedKeys, setDismissedKeys] = useState<string[]>(() => {
     try {
       const raw = localStorage.getItem("doula_dismissed_phyto_history");
-      const list: string[] = raw ? JSON.parse(raw) : [];
-      // Pré-nettoyer le Luna orphelin signalé par l'utilisateur
-      if (!list.includes("luna-orphan-deleted")) {
-        list.push("luna-orphan-deleted");
-      }
-      return list;
+      const list: unknown = raw ? JSON.parse(raw) : [];
+      // Lecture seule : conserver les clés déclarées, sans inventer de suppression.
+      return Array.isArray(list) ? list : [];
     } catch {
-      return ["luna-orphan-deleted"];
+      return [];
     }
   });
-
-  // Nettoyage automatique des enregistrements orphelins de Luna dans localStorage doula-modules
-  useEffect(() => {
-    try {
-      const rawMod = localStorage.getItem("doula-modules");
-      if (rawMod && (rawMod.toLowerCase().includes("luna") || rawMod.toLowerCase().includes("fluopyram"))) {
-        const parsed = JSON.parse(rawMod);
-        let changed = false;
-        for (const pid of Object.keys(parsed)) {
-          const arr = parsed[pid]?.phytosanitaire;
-          if (Array.isArray(arr)) {
-            const filtered = arr.filter((r: any) => {
-              const rStr = JSON.stringify(r).toLowerCase();
-              return !(rStr.includes("luna") || rStr.includes("fluopyram"));
-            });
-            if (filtered.length !== arr.length) {
-              parsed[pid].phytosanitaire = filtered;
-              changed = true;
-            }
-          }
-        }
-        if (changed) {
-          localStorage.setItem("doula-modules", JSON.stringify(parsed));
-        }
-      }
-    } catch { }
-  }, []);
 
   // Synchroniser le filtre de culture à l'ouverture de la modale
   useEffect(() => {

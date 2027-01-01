@@ -119,31 +119,13 @@ function load() {
   if (typeof window === "undefined") return;
   try {
     const raw = localStorage.getItem(KEY);
+    // Import is read-only. Unknown legacy IDs and corrupt raw bytes are preserved.
     if (raw) {
-      data = JSON.parse(raw);
-      // Nettoyage rétroactif des anciennes données de démonstration dans le localStorage de l'utilisateur
-      let changed = false;
-      for (const pid of Object.keys(data)) {
-        if (data[pid] && Array.isArray(data[pid].fertilisation)) {
-          const originalLength = data[pid].fertilisation.length;
-          data[pid].fertilisation = data[pid].fertilisation.filter(
-            (item: any) =>
-              !["excel-nectarine-09mars", "excel-pommier-09mars", "excel-olivier-17mars"].includes(item.id),
-          );
-          if (data[pid].fertilisation.length !== originalLength) {
-            changed = true;
-          }
-        }
-      }
-      if (changed) {
-        localStorage.setItem(KEY, JSON.stringify(data));
-      }
-    } else {
-      data = {};
-      localStorage.setItem(KEY, JSON.stringify(data));
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) data = parsed;
     }
   } catch {
-    data = {};
+    // Do not rewrite or clear unparseable localStorage during import.
   }
 }
 load();
