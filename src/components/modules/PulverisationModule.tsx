@@ -1,9 +1,9 @@
 import { useState } from "react";
-import { Plus, Trash2, Save, History, Pencil, X, Sparkles } from "lucide-react";
+import { Plus, Trash2, Save, History, Pencil, X } from "lucide-react";
 import { useModuleRecords, useModuleActions } from "@/lib/modules-store";
 import { useSuppliers } from "@/lib/suppliers-store";
 import { useProducts } from "@/lib/products-store";
-import { computePulverisationRecordTotal, resolveProductUnitPrice } from "@/lib/parcel-costs";
+import { computePulverisationRecordTotal } from "@/lib/parcel-costs";
 import { WeatherCheck } from "./WeatherCheck";
 import { formatDateFR, formatDA } from "@/lib/format";
 
@@ -33,23 +33,6 @@ export function PulverisationModule({ parcelId, canEdit }: { parcelId: string; c
   const [editingId, setEditingId] = useState<string | null>(null);
 
   const total = items.reduce((s, it) => s + (parseFloat(it.qty) || 0) * (parseFloat(it.price) || 0), 0);
-
-  function applyStockPricesToRecord(r: Record) {
-    const filledItems = r.items.map((it) => {
-      const existing = parseFloat(it.price) || 0;
-      if (existing > 0 || !it.name.trim()) return it;
-      const pu = resolveProductUnitPrice(it.name, suppliers, catalogProducts);
-      return pu > 0 ? { ...it, price: String(pu) } : it;
-    });
-    const newTotal = filledItems.reduce(
-      (s, it) => s + (parseFloat(it.qty) || 0) * (parseFloat(it.price) || 0),
-      0,
-    );
-    update(parcelId, "pulverisation", r.id, {
-      items: filledItems,
-      total: Number(newTotal.toFixed(2)),
-    });
-  }
 
   function updateItem(i: number, patch: Partial<Item>) {
     setItems((arr) => arr.map((it, idx) => (idx === i ? { ...it, ...patch } : it)));
@@ -195,10 +178,12 @@ export function PulverisationModule({ parcelId, canEdit }: { parcelId: string; c
         const byYear = new Map<string, number>();
         let grand = 0;
         let hasEstimated = false;
+        let hasIncomplete = false;
         for (const r of records) {
           const y = (r.date || "").slice(0, 4) || "—";
           const computed = computePulverisationRecordTotal(r, suppliers, catalogProducts);
           if (computed.estimatedFromStock) hasEstimated = true;
+          if (computed.incomplete) hasIncomplete = true;
           byYear.set(y, (byYear.get(y) || 0) + computed.total);
           grand += computed.total;
         }
@@ -206,7 +191,7 @@ export function PulverisationModule({ parcelId, canEdit }: { parcelId: string; c
         return (
           <div className="rounded-xl border bg-primary/5 p-3 space-y-1">
             <div className="flex items-center justify-between text-sm font-semibold">
-              <span>Total global</span>
+              <span>{hasIncomplete ? "Sous-total incomplet" : hasEstimated ? "Total estimé" : "Montants enregistrés / calculables"}</span>
               <span className="text-primary">{formatDA(grand, 2)}</span>
             </div>
             <ul className="space-y-0.5 text-xs">
@@ -217,9 +202,10 @@ export function PulverisationModule({ parcelId, canEdit }: { parcelId: string; c
                 </li>
               ))}
             </ul>
+            {hasIncomplete && <p className="text-[11px] text-amber-700 dark:text-amber-400">Données ou prix manquants : ce montant n'est pas un coût complet.</p>}
             {hasEstimated && (
               <p className="text-[11px] text-amber-700 dark:text-amber-400">
-                Inclut des lignes valorisées automatiquement depuis le stock (Agrimax / Base Produits).
+                Inclut des estimations aux prix actuels du stock/catalogue, non des prix historiques prouvés.
               </p>
             )}
           </div>
@@ -246,17 +232,7 @@ export function PulverisationModule({ parcelId, canEdit }: { parcelId: string; c
                           ≈ stock
                         </span>
                       )}
-                      <span className="font-bold text-foreground">{formatDA(computed.total, 2)}</span>
-                      {canEdit && computed.estimatedFromStock && (
-                        <button
-                          type="button"
-                          onClick={() => applyStockPricesToRecord(r)}
-                          className="inline-flex items-center gap-1 rounded-md border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[10px] font-bold text-amber-800 hover:bg-amber-500/20 dark:text-amber-300 cursor-pointer"
-                          title="Enregistrer les prix unitaires du stock sur cette ligne"
-                        >
-                          <Sparkles className="h-3 w-3" /> Appliquer prix stock
-                        </button>
-                      )}
+                      <span className="font-bold text-foreground">{computed.incomplete ? ((r.total !== null && r.total !== undefined && String(r.total).trim() !== "") || computed.total > 0 ? `Incomplet · ${formatDA(computed.total, 2)} (déclaré/partiel)` : "Incomplet") : formatDA(computed.total, 2)}</span>
                       {canEdit && (
                         <>
                           <button
@@ -282,10 +258,9 @@ export function PulverisationModule({ parcelId, canEdit }: { parcelId: string; c
                   </div>
                   <ul className="mt-2 space-y-0.5 text-xs text-foreground">
                     {r.items.filter((it) => it.name).map((it, i) => {
-                      const qty = parseFloat(it.qty) || 0;
-                      const savedPu = parseFloat(it.price) || 0;
-                      const stockPu = savedPu > 0 ? savedPu : resolveProductUnitPrice(it.name, suppliers, catalogProducts);
-                      const isEst = savedPu <= 0 && stockPu > 0;
+                      const recorded = r.total !== null && r.total !== undefined && String(r.total).trim() !== "";
+                      const detail = computePulverisationRecordTotal({items:[it]}, recorded ? [] : suppliers, recorded ? [] : catalogProducts);
+                      const isEst = detail.estimatedFromStock;
                       return (
                         <li key={i} className="flex justify-between gap-2">
                           <span>
@@ -293,7 +268,7 @@ export function PulverisationModule({ parcelId, canEdit }: { parcelId: string; c
                           </span>
                           <span className={isEst ? "text-amber-700 dark:text-amber-400 font-medium" : ""}>
                             {isEst ? "≈ " : ""}
-                            {formatDA(qty * stockPu, 2)}
+                            {detail.incomplete ? "Incomplet" : formatDA(detail.total, 2)}
                           </span>
                         </li>
                       );

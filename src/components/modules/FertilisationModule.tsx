@@ -4,6 +4,7 @@ import { useModuleRecords, useModuleActions } from "@/lib/modules-store";
 import { useParcel } from "@/lib/parcel-store";
 import { FERTILIZER_DATABASE, FertilizerProduct } from "@/data/fertilizers";
 import { formatDateFR, formatDA, formatNumber } from "@/lib/format";
+import { archivedFertigationAmounts, computeFertilisationRecordTotal } from "@/lib/parcel-costs";
 
 type Bac = "A" | "B" | "C" | "D";
 
@@ -658,12 +659,12 @@ export function FertilisationModule({ parcelId, canEdit }: { parcelId: string; c
                   <div className="space-y-0.5">
                     <span className="font-bold text-foreground">{formatDateFR(r.date)}</span>
                     <p className="text-[10px] text-muted-foreground">
-                      Parcelle : {r.hectares || "—"} ha • Fréquence : {r.frequency || 1}/semaine
+                      Parcelle : {r.hectares || "—"} ha • Fréquence déclarée : {r.frequency || "—"}/semaine
                     </p>
                   </div>
                   <div className="flex items-center gap-2.5">
                     <span className="font-extrabold text-primary text-sm">
-                      {formatDA(r.total, 2)} / sem
+                      {formatDA(r.total, 2)} / sem · programme (non exécution){computeFertilisationRecordTotal(r, [], []).incomplete ? " · incomplet" : ""}
                     </span>
                     {canEdit && (
                       <div className="flex items-center gap-1">
@@ -689,37 +690,23 @@ export function FertilisationModule({ parcelId, canEdit }: { parcelId: string; c
                 {/* Bacs entries detail grid */}
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-2 mt-2">
                   {r.entries.map((e, ei) => {
-                    // Compute stats for saved items
-                    let sumEauMin = 0;
-                    let sumDoseTotale = 0;
-                    let maxTime = 0;
-                    let cost = 0;
-
-                    for (const it of e.items) {
-                      const doseHa = parseNumber(it.qty);
-                      const doseTotale = doseHa * (r.hectares || 1);
-                      sumDoseTotale += doseTotale;
-                      cost += doseTotale * parseNumber(it.price);
-
-                      const dbProd = FERTILIZER_DATABASE.find((p) => p.name === it.name);
-                      const solubility = it.solubility ?? dbProd?.solubility ?? 100;
-                      if (solubility > 0) {
-                        const itEauMin = solubility > 4000 ? 0 : Math.ceil((doseTotale * 1000 / solubility) * 1.5);
-                        sumEauMin += itEauMin;
-                        if (itEauMin > 0) {
-                          maxTime = Math.max(maxTime, it.time ?? dbProd?.time ?? 15);
-                        }
-                      }
+                    // Archive seulement : aucune surface, prix, durée ou solubilité n'est imputée.
+                    const detail=archivedFertigationAmounts(r.hectares,e.items);
+                    let sumEauMin=0,sumDoseTotale=0,maxTime=0;
+                    if(detail.preparationQualified) for(const row of detail.rows) {
+                      const q=row.quantity!, solubility=row.solubility!;
+                      sumDoseTotale+=q;
+                      const eau=solubility>4000?0:Math.ceil((q*1000/solubility)*1.5);
+                      sumEauMin+=eau;if(eau>0)maxTime=Math.max(maxTime,row.time!);
                     }
-
-                    const volSolution = sumEauMin + sumDoseTotale * 0.6;
-                    const isOverflow = volSolution > 1000;
+                    const volSolution=sumEauMin+sumDoseTotale*0.6;
+                    const isOverflow=volSolution>1000;
 
                     return (
                       <div key={ei} className="rounded-lg border bg-muted/20 p-2.5 text-xs">
                         <div className="flex items-center justify-between border-b pb-1.5 mb-1.5 font-bold">
                           <span className="text-primary uppercase tracking-wide">BAC {e.bac}</span>
-                          <span className="text-foreground">{formatDA(cost, 2)}</span>
+                          <span className="text-foreground">{detail.costsComplete ? formatDA(detail.subtotal,2) : `Partiel / non qualifié · ${formatDA(detail.subtotal,2)}`}</span>
                         </div>
                         <ul className="space-y-1 text-muted-foreground">
                           {e.items.map((it, i) => (
@@ -728,14 +715,14 @@ export function FertilisationModule({ parcelId, canEdit }: { parcelId: string; c
                                 • {it.name.split("/")[0]}
                               </span>
                               <span className="font-semibold text-foreground">
-                                {formatNumber(it.qty)} {it.unit}/ha ({formatNumber(parseNumber(it.qty) * (r.hectares || 1), 1)} {it.unit})
+                                {it.qty || "—"} {it.unit}/ha ({detail.rows[i]?.quantity == null ? "Quantité à confirmer" : `${formatNumber(detail.rows[i].quantity,1)} ${it.unit}`})
                               </span>
                             </li>
                           ))}
                         </ul>
 
                         {/* Preparational checklist specs */}
-                        <div className="mt-2 pt-1.5 border-t border-dashed flex flex-wrap gap-2 text-[10px]">
+                        {detail.preparationQualified ? <div className="mt-2 pt-1.5 border-t border-dashed flex flex-wrap gap-2 text-[10px]"><span className="w-full text-muted-foreground">Calcul indicatif historique, non prescription</span>
                           <span className="bg-blue-50 text-blue-700 px-1.5 py-0.5 rounded font-semibold">
                             Eau Init : {formatNumber(sumEauMin, 0)} L
                           </span>
@@ -747,7 +734,7 @@ export function FertilisationModule({ parcelId, canEdit }: { parcelId: string; c
                               Agit : {maxTime} min
                             </span>
                           )}
-                        </div>
+                        </div> : <p className="mt-2 text-muted-foreground">Préparation historique non qualifiée : données explicites insuffisantes.</p>}
                       </div>
                     );
                   })}
