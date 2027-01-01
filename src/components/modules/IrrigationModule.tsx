@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Save, History, Trash2, Calendar as CalendarIcon, CalendarDays, Pencil, X } from "lucide-react";
 import { useModuleRecords, useModuleActions } from "@/lib/modules-store";
-import { formatDateFR } from "@/lib/format";
+import { irrigationArchive } from "@/lib/legacy-irrigation-archive";
 
 type Mode = "date" | "mensuel";
 const DAYS = ["Lun", "Mar", "Mer", "Jeu", "Ven", "Sam", "Dim"];
@@ -374,19 +374,18 @@ export function IrrigationModule({ parcelId, canEdit }: { parcelId: string; canE
 
       <div className="rounded-xl border bg-card">
         <div className="flex items-center gap-2 border-b px-4 py-2 text-sm font-semibold text-foreground">
-          <History className="h-4 w-4" /> Archive ({records.length})
+          <History className="h-4 w-4" /> Archive des programmes déclarés ({records.length})
         </div>
+        <p className="px-4 py-2 text-xs text-muted-foreground">Ces programmes ne prouvent ni une exécution, ni un volume d’eau, ni la compatibilité ou la capacité de la station.</p>
         {records.length === 0 ? (
           <p className="px-4 py-6 text-center text-xs text-muted-foreground">Aucun programme enregistré.</p>
         ) : (
           <ul className="divide-y">
-            {records.map((r) => (
+            {records.map((r) => { const observed=irrigationArchive(r); return (
               <li key={r.id} className="px-4 py-3">
                 <div className="flex items-center justify-between text-sm">
                   <span className="font-medium text-foreground">
-                    {r.mode === "date"
-                      ? `Date · ${formatDateFR(r.date)}`
-                      : `Mensuel · ${r.month} ${r.year}`}
+                    {observed.title}
                   </span>
                   {canEdit && (
                     <div className="flex items-center gap-2">
@@ -408,12 +407,11 @@ export function IrrigationModule({ parcelId, canEdit }: { parcelId: string; canE
                   )}
                 </div>
                 <div className="mt-1 text-xs text-muted-foreground">
-                  {r.mode === "date"
-                    ? `Démarrage : ${r.dateStartHour || "—"} · Durée : ${r.duration || "—"} h`
-                    : `Jours : ${r.days?.join(", ")} · ${r.startHour} · ${r.durationPerSession || "—"} h/session`}
+                  {observed.schedule}
+                  {!observed.qualified && <p className="text-amber-700">Programme non qualifié : {observed.reasons.join(", ")}</p>}
                 </div>
               </li>
-            ))}
+            ); })}
           </ul>
         )}
       </div>
