@@ -20,14 +20,22 @@ export const WIND_LIMIT_KMH = 15;
 export const WIND_LIMIT_MS = WIND_LIMIT_KMH / 3.6;
 
 export async function diagnoseWindForDate(isoDate: string): Promise<WindDiag | null> {
+  // The weather endpoint cannot qualify a date outside its returned forecast.
+  const day = isoDate.slice(0,10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !Number.isFinite(Date.parse(day+"T12:00:00Z")) ||
+      new Date(day+"T12:00:00Z").toISOString().slice(0,10)!==day) return null;
   const target = new Date(isoDate).getTime();
+  if (!Number.isFinite(target)) return null;
   try {
     const res = await fetch(
       `https://api.openweathermap.org/data/2.5/forecast?lat=${LAT}&lon=${LON}&appid=${API_KEY}&units=metric&lang=fr`,
     );
     if (!res.ok) return null;
     const json = await res.json();
-    const list: any[] = json.list || [];
+    const list: any[] = Array.isArray(json.list) ? json.list.filter((slot:any) =>
+      typeof slot?.dt === "number" && Number.isFinite(slot.dt) &&
+      Number.isFinite(new Date(slot.dt*1000).getTime()) &&
+      new Date(slot.dt*1000+3600000).toISOString().slice(0,10)===day) : [];
     if (!list.length) return null;
     let best = list[0];
     let diff = Math.abs(new Date(best.dt * 1000).getTime() - target);
@@ -38,7 +46,8 @@ export async function diagnoseWindForDate(isoDate: string): Promise<WindDiag | n
         best = slot;
       }
     }
-    const wind = best.wind?.speed ?? 0;
+    const wind = best.wind?.speed;
+    if (typeof wind !== "number" || !Number.isFinite(wind) || wind < 0) return null;
     const windKmhExact = wind * 3.6;
     const isOk = windKmhExact < WIND_LIMIT_KMH;
     return {
@@ -68,11 +77,11 @@ export function evaluateWeatherFreshness(
 ): WeatherFreshnessResult {
   if (!timestampIso) return { status: "unknown", ageMinutes: null };
   const ts = Date.parse(timestampIso);
-  if (!Number.isFinite(ts)) return { status: "unknown", ageMinutes: null };
-  const ageMin = Math.max(0, Math.round((nowMs - ts) / 60000));
+  if (!Number.isFinite(ts) || !Number.isFinite(nowMs) || !Number.isFinite(maxAgeMinutes) || maxAgeMinutes < 0 || ts > nowMs) return { status: "unknown", ageMinutes: null };
+  const ageMin = (nowMs - ts) / 60000;
   return {
     status: ageMin > maxAgeMinutes ? "stale" : "fresh",
-    ageMinutes: ageMin,
+    ageMinutes: Math.round(ageMin),
   };
 }
 
