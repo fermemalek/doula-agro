@@ -1,14 +1,14 @@
-name: Maestro E2E — Test Automatique APK Android
+name: Maestro Android historique — NON QUALIFIÉ (désactivé)
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - main
 
 jobs:
   maestro-android-e2e:
-    name: Test APK réel sur émulateur Android (Maestro)
+    # Preuve historique conservée : aucun flux Auth/production n'est autorisé.
+    # Réactivation seulement après qualification séparée d'Auth TEST.
+    if: ${{ false }}
+    name: NON QUALIFIÉ — exécution désactivée
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
