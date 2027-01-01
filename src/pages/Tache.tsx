@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { projectTaskRows } from "@/lib/legacy-task-read";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -99,71 +100,29 @@ function TachePage() {
       });
   }, [teamMembers, executants]);
 
-  // Filtrer les tâches orphelines (assignées à un compte ingénieur/supprimé) et éviter les doublons
+  // Une affectation absente de l'annuaire chargé n'est pas une preuve de suppression.
   const validExecIds = useMemo(
     () => new Set(executants.map((e) => e.id)),
     [executants],
   );
 
-  // Regroupe les lignes d'une même tâche assignée à plusieurs comptes en UNE seule carte
+  // No explicit group identifier exists in this legacy model. Similar titles and dates
+  // are not sufficient proof that two rows are the same task. Keep each action ID exact.
   const { tasks, siblingsOf } = useMemo(() => {
-    const groups = new Map<string, CloudTask[]>();
-    for (const t of rawTasks) {
-      if (executants.length > 0 && t.assigned_to && !validExecIds.has(t.assigned_to)) {
-        continue;
-      }
-      const key = `${t.title.trim().toLowerCase()}|${(t.due_date || "").slice(0, 16)}|${t.parcel_id || ""}|${t.kind}|${t.status}|${t.created_at.slice(0, 16)}`;
-      const arr = groups.get(key) ?? [];
-      arr.push(t);
-      groups.set(key, arr);
-    }
-    const list: CloudTask[] = [];
-    const sib = new Map<string, CloudTask[]>();
-    for (const arr of groups.values()) {
-      // Représentant : de préférence la tâche qui contient des exécutants externes
-      const rep =
-        arr.find((x) => unpackTaskDescription(x.description).externalWorkers.length > 0) ?? arr[0];
-      list.push(rep);
-      sib.set(rep.id, arr);
-    }
-    return { tasks: list, siblingsOf: sib };
-  }, [rawTasks, executants.length, validExecIds]);
+    return projectTaskRows(rawTasks, isAdmin, executants.length, validExecIds);
+  }, [rawTasks, executants.length, validExecIds, isAdmin]);
 
   const groupOf = (t: CloudTask): CloudTask[] => siblingsOf.get(t.id) ?? [t];
   const groupAssigneeIds = (t: CloudTask) =>
     groupOf(t).map((x) => x.assigned_to).filter((x): x is string => Boolean(x));
 
-  // Supprime la tâche uniquement pour le compte connecté ; si d'autres comptes
-  // y sont encore assignés, ils la conservent. Sinon la tâche est supprimée.
+  // The selected row is the only deletion target. Never infer linked rows.
   function deleteTaskForMe(t: CloudTask): string {
-    const group = groupOf(t);
-    const mine = group.filter((x) => x.assigned_to && matchedIds.has(x.assigned_to));
-    if (mine.length > 0 && mine.length < group.length) {
-      mine.forEach((x) => remove.mutate(x.id));
-      return "Tâche retirée de votre compte (conservée pour les autres)";
-    }
-    group.forEach((x) => remove.mutate(x.id));
-    return "Tâche supprimée";
+    remove.mutate(t.id);
+    return "Suppression demandée pour cette tâche";
   }
 
-  // Nettoyer automatiquement en arrière-plan les doublons orphelins (👤 —)
-  useEffect(() => {
-    if (!isAdmin || executants.length === 0) return;
-    for (const t of rawTasks) {
-      if (t.assigned_to && !validExecIds.has(t.assigned_to)) {
-        const hasValidSibling = rawTasks.some(
-          (other) =>
-            other.id !== t.id &&
-            other.title.trim().toLowerCase() === t.title.trim().toLowerCase() &&
-            Boolean(other.assigned_to && validExecIds.has(other.assigned_to)),
-        );
-        if (hasValidSibling) {
-          remove.mutate(t.id);
-        }
-      }
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isAdmin, rawTasks.length, executants.length]);
+  const unresolvedTasks = isAdmin ? rawTasks.filter(t => t.assigned_to && !validExecIds.has(t.assigned_to)).length : 0;
 
   const [filters, setFilters] = useFilters();
   const [selectedSpecies, setSelectedSpecies] = useState<'all' | 'olivier' | 'pommier' | 'nectarine'>('all');
@@ -711,6 +670,10 @@ function TachePage() {
           </div>
         </div>
 
+        {isAdmin && <p className="text-xs text-muted-foreground">Chaque fiche de tâche est indépendante : modification, validation et suppression ne concernent que la fiche sélectionnée.</p>}
+        {unresolvedTasks > 0 && <p role="status" className="rounded-lg border border-amber-500 p-2 text-xs">
+          {unresolvedTasks} tâche(s) avec affectation non retrouvée dans l'annuaire chargé. Elles restent conservées et consultables individuellement ; aucune suppression automatique.
+        </p>}
         {/* Beautiful Glassmorphic Grid of Buttons */}
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
           {/* Button: Toute la ferme */}
@@ -1448,6 +1411,7 @@ function TachePage() {
                     <ListTodo className="h-4.5 w-4.5" />
                   </div>
                   <div className="flex-1 min-w-0">
+                    {isAdmin && t.assigned_to && !validExecIds.has(t.assigned_to) && <p className="text-xs font-semibold text-amber-700">Affectation à vérifier</p>}
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2">
                         <span className={`text-sm font-semibold truncate ${isDone ? "line-through text-muted-foreground" : "text-foreground"}`}>
