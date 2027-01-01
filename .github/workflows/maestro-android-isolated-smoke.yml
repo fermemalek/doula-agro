@@ -98,13 +98,8 @@ jobs:
             echo "Refus : déclaration réseau détectée ou manifest APK illisible."
             exit 1
           fi
-          for attr in allowBackup usesCleartextTraffic; do
-            if ! grep -Eq "^[[:space:]]*A: android:${attr}\\([^)]*\\)=(\\(type 0x12\\)0x0+|false)([[:space:]]+\\(Raw:[[:space:]]*\"false\"\\))?[[:space:]]*$" <<< "$MANIFEST_TREE"; then
-              echo "Refus : ${attr}=false non confirmé dans APK TEST."
-              exit 1
-            fi
-          done
-          echo "PASS: APK TEST sans permission INTERNET, allowBackup=false, usesCleartextTraffic=false."
+          python3 -I .github/scripts/verify-isolated-apk-manifest.py <<< "$MANIFEST_TREE"
+          echo "PASS: APK TEST sans permission INTERNET (permissions et arbre binaire)."
           # Verify the actual packaged Capacitor web assets, not merely dist/.
           python3 -I - "$APK" <<'PY'
           import sys, zipfile
