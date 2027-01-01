@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { guardFrigoExit, guardFrigoEntry, frigoEntryHasExitRisk, validFrigoCampaign } from "@/lib/frigo-negoce-exit-guard";
 
 export type FrigoChambreId = "grande" | "petite";
 export type FrigoRoomCode = "G1" | "G2" | "G3" | "G4" | "G5" | "CH-01";
@@ -324,6 +325,8 @@ export interface FrigoInstallationCharges {
 
 export interface FrigoSaleExit {
   id: string;
+  /** New stock exits carry exact source lot; historical unlinked exits remain unchanged. */
+  sourceEntryId?: string;
   campaign: string;
   date: string;
   chambre: FrigoChambreId;
@@ -584,16 +587,26 @@ export function useFrigoNegoceStore() {
   }, []);
 
   const addEntry = useCallback((entry: Omit<FrigoPurchaseEntry, "id">) => {
-    if(needsRecovery)return false;
+    if(needsRecovery||!guardFrigoEntry(entry).ok)return false;
     const item: FrigoPurchaseEntry = {
       ...entry,
       id: `frigo_entry_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
     };
+    if(state.entries.some(e=>e.id===item.id))return false;
     return persist({ ...state, entries: [...state.entries, item] });
   }, []);
 
   const updateEntry = useCallback((id: string, patch: Partial<FrigoPurchaseEntry>) => {
-    if(needsRecovery||!state.entries.some(e=>e.id===id))return false;
+    if(needsRecovery||state.entries.filter(e=>e.id===id).length!==1)return false;
+    const linked=state.entries.some(e=>e.id===id&&(frigoEntryHasExitRisk(e,state.entries,state.exits)||!guardFrigoEntry(e).ok));
+    // Once physical availability is affected, only annotation can change without reinterpreting history.
+    if(linked&&Object.keys(patch).some(k=>k!=="notes"))return false;
+    if(patch.notes!==undefined && typeof patch.notes!=="string")return false;
+    const current=state.entries.find(e=>e.id===id)!;
+    if(Object.keys(patch).some(k=>k!=="notes")){
+      const required=["campaign","date","roomCode","chambre","fermierFournisseur","nbCajous","poidsNetKg","poidsNetArrondiKg","prixAchatKg","totalPayementDA"];
+      if(required.some(k=>!Object.hasOwn(patch,k))||patch.campaign!==current.campaign||!guardFrigoEntry({...current,...patch,id}).ok)return false;
+    }
     return persist({
       ...state,
       entries: state.entries.map((e) => (e.id === id ? { ...e, ...patch, id } : e)),
@@ -601,7 +614,7 @@ export function useFrigoNegoceStore() {
   }, []);
 
   const removeEntry = useCallback((id: string) => {
-    if(needsRecovery||!state.entries.some(e=>e.id===id))return false;
+    if(needsRecovery||state.entries.filter(e=>e.id===id).length!==1||state.entries.some(e=>e.id===id&&(frigoEntryHasExitRisk(e,state.entries,state.exits)||!guardFrigoEntry(e).ok)))return false;
     return persist({
       ...state,
       entries: state.entries.filter((e) => e.id !== id),
@@ -609,7 +622,7 @@ export function useFrigoNegoceStore() {
   }, []);
 
   const updateCharges = useCallback((campaign: string, patch: Partial<FrigoInstallationCharges>) => {
-    if(needsRecovery||campaign==="all")return false;
+    if(needsRecovery||!validFrigoCampaign(campaign))return false;
     const key=campaign;
     const amounts = Object.fromEntries(CHARGE_KEYS.filter(k=>validCharge(patch[k])).map(k=>[k,patch[k]]));
     if(Object.keys(amounts).length===0)return false;
@@ -624,20 +637,19 @@ export function useFrigoNegoceStore() {
   }, []);
 
   const addExit = useCallback((exit: Omit<FrigoSaleExit, "id">) => {
-    if(needsRecovery)return false;
+    // Recheck against the authoritative current in-memory state immediately before persist.
+    if(needsRecovery||!guardFrigoExit(state.entries,state.exits,exit).ok)return false;
     const item: FrigoSaleExit = {
       ...exit,
       id: `frigo_exit_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
     };
+    if(state.exits.some(e=>e.id===item.id))return false;
     return persist({ ...state, exits: [item, ...state.exits] });
   }, []);
 
-  const removeExit = useCallback((id: string) => {
-    if(needsRecovery||!state.exits.some(e=>e.id===id))return false;
-    return persist({
-      ...state,
-      exits: state.exits.filter((x) => x.id !== id),
-    });
+  const removeExit = useCallback((_id: string) => {
+    // A physical exit must not free stock by erasing history. A traced reversal is a later workflow.
+    return false;
   }, []);
 
   const updateRoomMeta = useCallback((roomCode: FrigoRoomCode, patch: Partial<FrigoRoomMeta>) => {

@@ -67,7 +67,7 @@ describe("Lot 5 chambre froide : consultation sans seed ni charge inventée",()=
 
 });
 
-const exit={id:"qa-exit",campaign:"2026",date:"2026-03-02",chambre:"grande" as const,roomCode:"G1" as const,destination:"direct" as const,clientOuMandataire:"FICTIVE",nbCajousSortis:1,poidsSortiKg:5,prixVenteKg:7,montantBrutDA:35,deductionsDA:0,montantNetDA:35,paymentStatus:"paye" as const};
+const exit={id:"qa-exit",sourceEntryId:entry.id,campaign:"2026",date:"2026-03-02",chambre:"grande" as const,roomCode:"G1" as const,destination:"direct" as const,clientOuMandataire:"FICTIVE",nbCajousSortis:1,poidsSortiKg:5,prixVenteKg:7,montantBrutDA:35,deductionsDA:0,montantNetDA:35,paymentStatus:"paye" as const};
 describe("Lot 5 V2 recovery barrier",()=>{
   it.each(["{damaged:", "", JSON.stringify({...empty,entries:"legacy..."}), JSON.stringify({...empty,entries:[null]}), JSON.stringify({...empty,exits:[{}]}), JSON.stringify({...empty,chargesByCampaign:[]}), JSON.stringify({...empty,roomMeta:"unknown"}), JSON.stringify({...empty,roomGrids:{G1:{bad:null}}})])("blocks every mutation for an unreadable or malformed snapshot %s",async raw=>{
     localStorage.setItem(key,raw);const spy=vi.spyOn(Storage.prototype,"setItem"),remove=vi.spyOn(Storage.prototype,"removeItem");
@@ -95,16 +95,16 @@ describe("Lot 5 V2 recovery barrier",()=>{
     const raw=JSON.stringify({...empty,extensions:{origin:"fixture"},entries:[{...entry,extension:"retained"}],exits:[{...exit,extension:"retained"}],chargesByCampaign:{"2026":{cajousDA:0,extension:"retained"}},roomMeta:{G1:{temperatureC:2,humidityPct:90,extension:"retained"}},roomGrids:{G1:{"0_0":{height:2,color:"rouge",extension:"retained"}}}});
     localStorage.setItem(key,raw);const s=await import("@/lib/frigo-negoce-store");const {result}=renderHook(()=>s.useFrigoNegoceStore());const spy=vi.spyOn(Storage.prototype,"setItem");
     expect(result.current.needsRecovery).toBe(false);
-    act(()=>{const m=result.current;m.updateEntry(entry.id,{poidsNetKg:11});m.updateCharges("2026",{transportFermeDA:0});m.updateRoomMeta("G1",{temperatureC:3});m.updateRoomStackCells("G1",{"0_0":{height:1,color:"rouge"}});m.addEntry(entry);m.addExit(exit)});
+    act(()=>{const m=result.current;expect(m.updateEntry(entry.id,{poidsNetKg:11})).toBe(false);expect(m.updateEntry(entry.id,{notes:"FICTIVE note"})).toBe(true);m.updateCharges("2026",{transportFermeDA:0});m.updateRoomMeta("G1",{temperatureC:3});m.updateRoomStackCells("G1",{"0_0":{height:1,color:"rouge"}});m.addEntry(entry);expect(m.addExit(exit)).toBe(true)});
     expect(spy).toHaveBeenCalledTimes(6);
     const p=JSON.parse(localStorage.getItem(key)!);
-    expect(p.extensions).toEqual({origin:"fixture"});expect(p.entries[0]).toMatchObject({poidsNetKg:11,extension:"retained"});
+    expect(p.extensions).toEqual({origin:"fixture"});expect(p.entries[0]).toMatchObject({poidsNetKg:10,notes:"FICTIVE note",extension:"retained"});
     expect(p.exits.find((x:any)=>x.id===exit.id)).toMatchObject({extension:"retained"});
     expect(p.chargesByCampaign["2026"]).toEqual({cajousDA:0,extension:"retained",transportFermeDA:0});
     expect(p.roomMeta.G1).toMatchObject({temperatureC:3,extension:"retained",humidityPct:90});
     expect(p.roomGrids.G1["0_0"]).toMatchObject({height:1,extension:"retained"});
-    act(()=>{result.current.removeEntry(result.current.entries[1].id);result.current.removeExit(result.current.exits[0].id);result.current.resetRoomGrid("G1")});
-    expect(result.current.needsRecovery).toBe(false);expect(result.current.entries).toHaveLength(1);expect(result.current.exits).toHaveLength(1);
+    act(()=>{expect(result.current.removeEntry(result.current.entries[1].id)).toBe(true);expect(result.current.removeExit(result.current.exits[0].id)).toBe(false);result.current.resetRoomGrid("G1")});
+    expect(result.current.needsRecovery).toBe(false);expect(result.current.entries).toHaveLength(1);expect(result.current.exits).toHaveLength(2);
     expect(JSON.parse(localStorage.getItem(key)!).extensions).toEqual({origin:"fixture"});
   });
   it("refuses stale snapshot overwrite when another writer changed raw before action",async()=>{
@@ -139,6 +139,11 @@ describe("Lot 5 V3 confirmed local write and unsaved draft",()=>{
     fireEvent.change(inputFor(/^Fermier \/ Fournisseur$/),{target:{value:"QA-DRAFT"}});
     fireEvent.change(inputFor(/^Poids Net pesé/),{target:{value:"10"}});
     fireEvent.change(inputFor(/^Prix d'achat/),{target:{value:"4"}});
+    fireEvent.change(screen.getByText(/^Chambre froide$/).parentElement!.querySelector("select")!,{target:{value:"G1"}});
+    fireEvent.change(inputFor(/^Date$/),{target:{value:"2026-03-02"}});
+    fireEvent.change(inputFor(/^Nb Cajous \(caisses\)$/),{target:{value:"2"}});
+    fireEvent.change(inputFor(/^Poids Net Arrondi/),{target:{value:"10"}});
+    fireEvent.change(inputFor(/^Total payé déclaré/),{target:{value:"40"}});
     const spy=vi.spyOn(Storage.prototype,"setItem").mockImplementation(()=>{throw new DOMException("quota","QuotaExceededError")});
     fireEvent.click(screen.getByRole("button",{name:"Enregistrer"}));
     expect(success).not.toHaveBeenCalled();expect(error).toHaveBeenCalled();expect(spy).toHaveBeenCalledTimes(1);
@@ -150,6 +155,10 @@ describe("Lot 5 V3 confirmed local write and unsaved draft",()=>{
     const raw=JSON.stringify({...empty,entries:[entry]});localStorage.setItem(key,raw);
     const {success,error}=await ui();
     fireEvent.click(screen.getByRole("button",{name:"Sortie / Vente depuis Chambre Froide"}));
+    fireEvent.change(screen.getByLabelText(/Lot source/),{target:{value:entry.id}});
+    fireEvent.change(inputFor(/^Date de sortie$/),{target:{value:"2026-03-02"}});
+    fireEvent.change(inputFor(/^Commission \/ Frais/),{target:{value:"0"}});
+    fireEvent.change(inputFor(/^Nb Cajous sortis$/),{target:{value:"1"}});
     fireEvent.change(inputFor(/^Poids sorti \(kg\)$/),{target:{value:"5"}});
     fireEvent.change(inputFor(/^Prix de vente/),{target:{value:"7"}});
     const other=JSON.stringify({...empty,entries:[{...entry,extension:"changed externally"}]});localStorage.setItem(key,other);
@@ -162,6 +171,9 @@ describe("Lot 5 V3 confirmed local write and unsaved draft",()=>{
   it("successful sale persists once; stock projection decrements from same row, no secondary write",async()=>{
     localStorage.setItem(key,JSON.stringify({...empty,entries:[entry]}));const {success,error}=await ui();
     fireEvent.click(screen.getByRole("button",{name:"Sortie / Vente depuis Chambre Froide"}));
+    fireEvent.change(screen.getByLabelText(/Lot source/),{target:{value:entry.id}});
+    fireEvent.change(inputFor(/^Date de sortie$/),{target:{value:"2026-03-02"}});
+    fireEvent.change(inputFor(/^Commission \/ Frais/),{target:{value:"0"}});
     fireEvent.change(inputFor(/^Nb Cajous sortis$/),{target:{value:"1"}});
     fireEvent.change(inputFor(/^Poids sorti \(kg\)$/),{target:{value:"5"}});
     fireEvent.change(inputFor(/^Prix de vente/),{target:{value:"7"}});
@@ -190,18 +202,20 @@ describe("V3 explicit edit and delete results",()=>{
     render(<ChambreFroideNegoceSection selectedCampaign="2026" isAr={false}/>);
     fireEvent.click(screen.getByTitle("Modifier"));
     fireEvent.change(screen.getByText(/^Poids Net pesé/).parentElement!.querySelector("input")!,{target:{value:"12"}});
+    fireEvent.change(screen.getByText(/^Total payé déclaré/).parentElement!.querySelector("input")!,{target:{value:"50"}});
     const spy=vi.spyOn(Storage.prototype,"setItem").mockImplementation(()=>{throw new DOMException("quota","QuotaExceededError")});
     fireEvent.click(screen.getByRole("button",{name:"Enregistrer"}));
     expect(success).not.toHaveBeenCalled();expect(error).toHaveBeenCalled();expect(spy).toHaveBeenCalledTimes(1);
     expect(localStorage.getItem(key)).toBe(raw);
     expect(JSON.parse((screen.getByLabelText(/Brouillon non enregistré/) as HTMLTextAreaElement).value)).toMatchObject({action:"updateEntry",id:entry.id,draft:{poidsNetKg:"12"}});
   });
-  it.each(["removeEntry","removeExit"] as const)("%s returns false on quota, does not remove persisted or in-memory rows",async action=>{
-    const raw=JSON.stringify({...empty,entries:[entry],exits:[exit]});localStorage.setItem(key,raw);
+  it.each(["removeEntry","removeExit"] as const)("%s refuses deletion on quota or frozen physical exit, preserving persisted and in-memory rows",async action=>{
+    const exits=action==="removeExit"?[exit]:[];
+    const raw=JSON.stringify({...empty,entries:[entry],exits});localStorage.setItem(key,raw);
     const s=await import("@/lib/frigo-negoce-store");const {result}=renderHook(()=>s.useFrigoNegoceStore());
     const spy=vi.spyOn(Storage.prototype,"setItem").mockImplementation(()=>{throw new DOMException("quota","QuotaExceededError")});
     act(()=>{expect(result.current[action](action==="removeEntry"?entry.id:exit.id)).toBe(false)});
-    expect(spy).toHaveBeenCalledTimes(1);expect(result.current.entries).toEqual([entry]);expect(result.current.exits).toEqual([exit]);expect(localStorage.getItem(key)).toBe(raw);
+    expect(spy).toHaveBeenCalledTimes(action==="removeEntry"?1:0);expect(result.current.needsRecovery).toBe(action==="removeEntry");expect(result.current.entries).toEqual([entry]);expect(result.current.exits).toEqual(exits);expect(localStorage.getItem(key)).toBe(raw);
   });
 });
 
@@ -216,4 +230,52 @@ it.each([["Auto-remplir depuis lots","resetRoomGrid"],["Îlot Gauche (3 col.)","
   fireEvent.click(screen.getByRole("button",{name:label}));
   expect(success).not.toHaveBeenCalled();expect(error).toHaveBeenCalled();expect(spy).toHaveBeenCalledTimes(1);expect(localStorage.getItem(key)).toBe(raw);
   expect(JSON.parse((screen.getByLabelText(/Brouillon non enregistré/) as HTMLTextAreaElement).value)).toMatchObject({action,code:"G1"});
+});
+
+describe("Négoce V2 physical stock qualifications",()=>{
+  it("rejects excess by either unit, ambiguous lot, missing date or price, and one-sided exhaustion",async()=>{
+    const {guardFrigoExit}=await import("@/lib/frigo-negoce-exit-guard");
+    const cases=[
+      {nbCajousSortis:3}, {poidsSortiKg:11,montantBrutDA:77,montantNetDA:77},
+      {sourceEntryId:""}, {date:"2026-02-30"}, {date:"2026-02-28"},
+      {prixVenteKg:undefined}, {deductionsDA:undefined}, {nbCajousSortis:2}
+    ];
+    for(const patch of cases) expect(guardFrigoExit([entry],[],{...exit,...patch},"2026-12-31").ok).toBe(false);
+    expect(guardFrigoExit([entry],[],exit,"2026-12-31")).toEqual({ok:true,remainingCrates:1,remainingKg:5});
+    expect(guardFrigoExit([entry,entry],[],exit,"2026-12-31").ok).toBe(false);
+  });
+  it.each([["G2","2026"],["G1","2025"]] as const)("contradictory linked source blocks both actual and declared room/campaign (%s/%s)",async(roomCode,campaign)=>{
+    const {guardFrigoExit,frigoEntryHasExitRisk}=await import("@/lib/frigo-negoce-exit-guard");
+    const actual={...entry,id:"actual"};
+    const declared={...entry,id:"declared",roomCode,campaign};
+    const historical={...exit,id:"history",sourceEntryId:actual.id,roomCode,campaign};
+    for(const candidate of [entry,declared]){
+      const draft={...exit,sourceEntryId:candidate.id,roomCode:candidate.roomCode,campaign:candidate.campaign};
+      expect(guardFrigoExit([entry,actual,declared],[historical],draft,"2026-12-31")).toEqual({ok:false,reason:"history"});
+      expect(frigoEntryHasExitRisk(candidate,[entry,actual,declared],[historical])).toBe(true);
+    }
+  });
+  it("strict purchase entry refuses missing provenance, invalid date/scope/units/amount and preserves explicit zero",async()=>{
+    const {guardFrigoEntry}=await import("@/lib/frigo-negoce-exit-guard");
+    for(const patch of [{campaign:"all"},{roomCode:undefined},{date:"2026-02-30"},{fermierFournisseur:""},{nbCajous:1.5},{poidsNetArrondiKg:undefined},{prixAchatKg:undefined},{totalPayementDA:undefined}]){
+      expect(guardFrigoEntry({...entry,...patch},"2026-12-31").ok).toBe(false);
+    }
+    expect(guardFrigoEntry({...entry,prixAchatKg:0,totalPayementDA:0},"2026-12-31")).toEqual({ok:true});
+  });
+  it("store refuses overdraw even using captured stale callback; notes only on linked lot and frozen exit",async()=>{
+    const raw=JSON.stringify({...empty,entries:[entry]});
+    localStorage.setItem(key,raw);
+    const s=await import("@/lib/frigo-negoce-store");const {result}=renderHook(()=>s.useFrigoNegoceStore());
+    const spy=vi.spyOn(Storage.prototype,"setItem"),m=result.current;
+    act(()=>{expect(m.addExit(exit)).toBe(true)});
+    act(()=>{expect(m.addExit({...exit,poidsSortiKg:6,montantBrutDA:42,montantNetDA:42})).toBe(false);
+      expect(m.updateEntry(entry.id,{...entry,poidsNetKg:20})).toBe(false);
+      expect(m.removeEntry(entry.id)).toBe(false);
+      expect(m.removeExit(result.current.exits[0].id)).toBe(false)});
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(result.current.entries).toEqual([entry]);expect(result.current.exits).toHaveLength(1);
+    act(()=>{expect(m.updateEntry(entry.id,{notes:"FICTIVE administrative only"})).toBe(true)});
+    expect(spy).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(localStorage.getItem(key)!).entries).toEqual([{...entry,notes:"FICTIVE administrative only"}]);
+  });
 });
