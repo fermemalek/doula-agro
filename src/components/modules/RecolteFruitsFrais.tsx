@@ -26,6 +26,9 @@ import { useParcels } from "@/lib/parcel-store";
 import { useTranslation } from "@/lib/i18n";
 import { type Parcel } from "@/data/parcels";
 import { formatDateFR, formatDA, formatNumber } from "@/lib/format";
+import { isFreshFruitV2, isCrateUnit, measuredLotsKg, recordedHarvestKg, recordedStoredKg,
+  recordedExitKg, recordedExitedKg, remainingWeightKg, recordedRemainingFrigoKg, recordedOtherAllocationsKg, canExitMeasuredKg, completeWeightSum,
+  } from "@/lib/fresh-fruit-weight";
 import {
   BordereauPrintModal,
   computeBordereauTotals,
@@ -228,19 +231,6 @@ function lotsToSaleLines(lots: HarvestLotLine[]): BordereauPrintLine[] {
   }));
 }
 
-function getRecordFrigoStoredKg(r: FreshFruitHarvestRecord): number {
-  if (Array.isArray(r.frigoBlocks) && r.frigoBlocks.length > 0) {
-    return r.frigoBlocks.reduce(
-      (sum, fb) => sum + fb.lots.reduce((ls, l) => ls + parseNum(l.poidsNetKg), 0),
-      0,
-    );
-  }
-  const initFrigo = parseNum(r.frigoQty);
-  if (initFrigo <= 0) return 0;
-  const crateWeight = r.unit === "Caisses" ? Math.max(0.1, parseNum(r.avgCrateWeightKg) || 15) : 1;
-  return initFrigo * crateWeight;
-}
-
 function getRecordFrigoStoredColis(r: FreshFruitHarvestRecord): number {
   if (Array.isArray(r.frigoBlocks) && r.frigoBlocks.length > 0) {
     return r.frigoBlocks.reduce(
@@ -248,20 +238,28 @@ function getRecordFrigoStoredColis(r: FreshFruitHarvestRecord): number {
       0,
     );
   }
-  return r.unit === "Caisses" ? parseNum(r.frigoQty) : 0;
+  return isCrateUnit(r.unit) ? parseNum(r.frigoQty) : 0;
+}
+
+function canEditExistingHarvest(r: FreshFruitHarvestRecord): boolean {
+  return isFreshFruitV2(r) && Array.isArray(r.harvestLots) && r.harvestLots.length > 0 &&
+    (r.frigoExits || []).length === 0 &&
+    !(parseNum(r.frigoQty) > 0 && !r.frigoBlocks?.length) &&
+    !([r.mandataireQty,r.directQty].some(v=>v !== undefined && v !== null && String(v).trim() !== "") &&
+       recordedOtherAllocationsKg(r) === null) &&
+    !(!r.rebutKg && parseNum(r.rebutQty) > 0);
 }
 
 function getRecordFinancialSummary(r: FreshFruitHarvestRecord) {
   const exits = r.frigoExits || [];
-  const exitedKg = exits.reduce((s, e) => s + (e.qty || 0), 0);
   const exitedColis = exits.reduce((s, e) => s + (e.colis || 0), 0);
-  const storedKg = getRecordFrigoStoredKg(r);
+  const storedKg = recordedStoredKg(r);
   const storedColis = getRecordFrigoStoredColis(r);
-  const remainingFrigoKg = Math.max(0, storedKg - exitedKg);
+  const remainingFrigoKg = recordedRemainingFrigoKg(r);
   const remainingFrigoColis = Math.max(0, storedColis - exitedColis);
 
   // V2 schema
-  if (r.schemaVersion === 2 || Array.isArray(r.bordereaux) || Array.isArray(r.directBlocks)) {
+  if (isFreshFruitV2(r)) {
     const bds = r.bordereaux || [];
     const dbs = r.directBlocks || [];
     const fbs = r.frigoBlocks || [];
@@ -320,10 +318,7 @@ function getRecordFinancialSummary(r: FreshFruitHarvestRecord) {
     const netAPayerBordereaux = netVentes - avances;
     const beneficeNetFerme = netVentes - chargesFerme;
 
-    const totalKg =
-      typeof r.totalKg === "number"
-        ? r.totalKg
-        : (r.harvestLots || []).reduce((s, l) => s + parseNum(l.poidsNetKg), 0);
+    const totalKg = recordedHarvestKg(r);
     const totalColis =
       typeof r.totalColis === "number"
         ? r.totalColis
@@ -346,9 +341,8 @@ function getRecordFinancialSummary(r: FreshFruitHarvestRecord) {
 
   // Legacy V1 fallback
   const rQty = parseNum(r.qty);
-  const rUnitWeight = r.unit === "Caisses" ? Math.max(0.1, parseNum(r.avgCrateWeightKg) || 15) : 1;
-  const totalKg = typeof r.totalKg === "number" ? r.totalKg : rQty * rUnitWeight;
-  const totalColis = r.unit === "Caisses" ? rQty : 0;
+  const totalKg = recordedHarvestKg(r);
+  const totalColis = isCrateUnit(r.unit) ? rQty : 0;
   const exitsGross = exits.reduce((s, e) => s + (e.grossAmount || 0), 0);
   const exitsComm = exits.reduce((s, e) => s + (e.commissionAmount || 0), 0);
 
@@ -598,7 +592,7 @@ export function RecolteFruitsFrais({
     const rebut = parseNum(rebutKg);
     const totalBrutAvecRebut = totalPoidsNetKg + rebut;
     const rebutPercent = totalBrutAvecRebut > 0 ? (rebut / totalBrutAvecRebut) * 100 : 0;
-    return { totalColis, totalPoidsNetKg, rebut, rebutPercent };
+    return { totalColis, totalPoidsNetKg, rebut, rebutPercent, weightComplete: measuredLotsKg(harvestLots) !== null };
   }, [harvestLots, rebutKg]);
 
   // ========== CALCULS ÉTAPE 2 & RÉCAPITULATIF FINANCIER ==========
@@ -650,10 +644,17 @@ export function RecolteFruitsFrais({
       frigoStorageCost;
     const beneficeNetFerme = netVentes - chargesFerme;
     const remainingToAssignKg = step1Totals.totalPoidsNetKg - assignedKg;
+    const assignedMeasured = completeWeightSum([
+      ...activeBordereaux.map(b => measuredLotsKg(b.lines)),
+      ...activeFrigoBlocks.map(fb => measuredLotsKg(fb.lots)),
+      ...activeDirectBlocks.map(b => measuredLotsKg(b.lines)),
+    ]);
+    const weightComplete = step1Totals.weightComplete && assignedMeasured !== null;
 
     return {
       assignedKg,
       remainingToAssignKg,
+      weightComplete,
       totalVenteBrute,
       deductionsMandataire,
       totalAvances,
@@ -673,32 +674,35 @@ export function RecolteFruitsFrais({
     emballages,
     autres,
     step1Totals.totalPoidsNetKg,
+    step1Totals.weightComplete,
   ]);
 
   // ========== KPI CUMULÉS DE L'ANNÉE SÉLECTIONNÉE ==========
   const campaignKpis = useMemo(() => {
-    let sumKg = 0;
+    const kgValues: (number | null)[] = [];
     let sumColis = 0;
     let sumGrossSales = 0;
     let sumNetVentes = 0;
     let sumChargesFerme = 0;
     let sumBeneficeNet = 0;
-    let sumFrigoRemKg = 0;
+    const frigoKgValues: (number | null)[] = [];
     let sumFrigoRemColis = 0;
 
     for (const r of filteredRecords) {
       const s = getRecordFinancialSummary(r);
-      sumKg += s.totalKg;
+      kgValues.push(s.totalKg);
       sumColis += s.totalColis;
       sumGrossSales += s.grossSales;
       sumNetVentes += s.netVentes;
       sumChargesFerme += s.chargesFerme;
       sumBeneficeNet += s.beneficeNetFerme;
-      sumFrigoRemKg += s.remainingFrigoKg;
+      frigoKgValues.push(s.remainingFrigoKg);
       sumFrigoRemColis += s.remainingFrigoColis;
     }
 
-    const yieldPerTree = treeCount > 0 ? sumKg / treeCount : 0;
+    const sumKg = completeWeightSum(kgValues);
+    const sumFrigoRemKg = completeWeightSum(frigoKgValues);
+    const yieldPerTree = treeCount > 0 && sumKg !== null ? sumKg / treeCount : null;
     return {
       sumKg,
       sumColis,
@@ -809,6 +813,29 @@ export function RecolteFruitsFrais({
       return;
     }
 
+    if (!canEdit) return;
+    const actualHarvestKg = measuredLotsKg(harvestLots);
+    const actualFrigoKg = completeWeightSum(activeFrigoBlocks.map(fb => measuredLotsKg(fb.lots)));
+    const actualAssignedKg = completeWeightSum([
+      actualFrigoKg,
+      ...activeBordereaux.map(b => measuredLotsKg(b.lines)),
+      ...activeDirectBlocks.map(b => measuredLotsKg(b.lines)),
+    ]);
+    if (actualHarvestKg === null || actualHarvestKg <= 0 || actualAssignedKg === null || actualFrigoKg === null) {
+      toast.error(isAr ? "أدخل الوزن الصافي المقاس لكل دفعة" : "Saisissez le poids net mesuré de chaque lot.");
+      return;
+    }
+    if (actualAssignedKg > actualHarvestKg + 1e-8) {
+      toast.error(isAr ? "الأوزان الموزعة تتجاوز المحصول" : "Les poids affectés dépassent la récolte mesurée.");
+      return;
+    }
+    if (editingHarvestId) {
+      const current = records.find(r => r.id === editingHarvestId);
+      if (!current || !canEditExistingHarvest(current) || remainingWeightKg(actualFrigoKg, recordedExitedKg(current.frigoExits)) === null) {
+        toast.error(isAr ? "يجب مطابقة المخزون والخروج التاريخي أولاً" : "Rapprochez le stock et les sorties historiques avant modification.");
+        return;
+      }
+    }
     const firstBd = activeBordereaux[0];
     const firstFg = activeFrigoBlocks[0];
 
@@ -871,45 +898,18 @@ export function RecolteFruitsFrais({
   }
 
   function handleEditRecord(r: FreshFruitHarvestRecord) {
+    if (!canEdit || !canEditExistingHarvest(r)) {
+      toast.error(isAr ? "السجل التاريخي يحتاج مطابقة الأوزان قبل التعديل" : "Récolte historique : rapprochement des poids requis avant modification.");
+      return;
+    }
     setEditingHarvestId(r.id);
     setEditingOwnerParcelId(getRecordOwnerParcelId(r));
     setDate(r.date || todayIso);
     setSelectedParcelIds(r.selectedParcelIds && r.selectedParcelIds.length > 0 ? r.selectedParcelIds : [parcelId]);
     setUnit((r.unit === "Quintal" || r.unit === "Caisse/Colis" ? r.unit : "Kg") as HarvestUnit);
+    setHarvestLots(r.harvestLots!.map((l) => ({ ...l })));
 
-    if (Array.isArray(r.harvestLots) && r.harvestLots.length > 0) {
-      setHarvestLots(r.harvestLots.map((l) => ({ ...l })));
-    } else {
-      // Migration douce depuis un ancien record Choix 1..4
-      const legacyLots: HarvestLotLine[] = [];
-      const cw = r.unit === "Caisses" ? Math.max(0.1, parseNum(r.avgCrateWeightKg) || 15) : 1;
-      const pushIf = (label: string, q?: string) => {
-        const n = parseNum(q);
-        if (n > 0) {
-          legacyLots.push({
-            id: createEmptyHarvestLot().id,
-            nature: label,
-            colis: r.unit === "Caisses" ? String(n) : "",
-            poidsNetKg: String(Number((n * cw).toFixed(2))),
-          });
-        }
-      };
-      pushIf("Choix 1", r.choix1Qty);
-      pushIf("Choix 2", r.choix2Qty);
-      pushIf("Choix 3", r.choix3Qty);
-      pushIf("Choix 4", r.choix4Qty);
-      if (legacyLots.length === 0) {
-        legacyLots.push({
-          id: createEmptyHarvestLot().id,
-          nature: "Choix 1",
-          colis: r.unit === "Caisses" ? r.qty || "" : "",
-          poidsNetKg: String(r.totalKg || parseNum(r.qty) * cw || ""),
-        });
-      }
-      setHarvestLots(legacyLots);
-    }
-
-    setRebutKg(r.rebutKg || r.rebutQty || "");
+    setRebutKg(r.rebutKg || "");
     setPhoto(r.photo);
     if (Array.isArray(r.attachments) && r.attachments.length > 0) {
       setAttachments(r.attachments.map((a) => ({ ...a })));
@@ -962,40 +962,38 @@ export function RecolteFruitsFrais({
   // ========== SORTIE CHAMBRE FROIDE ==========
   function openFrigoExitModal(r: FreshFruitHarvestRecord) {
     const summary = getRecordFinancialSummary(r);
+    if (!canEdit || summary.remainingFrigoKg === null || summary.remainingFrigoKg <= 0) {
+      toast.error(isAr ? "وزن المخزون غير مؤكد" : "Poids du stock non confirmé : sortie bloquée.");
+      return;
+    }
     setExitRecord(r);
     setExitMode("mandataire");
     setExitDirectDate(todayIso);
 
-    // Pré-remplir avec le stock restant (par nature si disponible)
-    const frigoLots =
-      r.frigoBlocks && r.frigoBlocks.length > 0
-        ? r.frigoBlocks.flatMap((fb) => fb.lots)
-        : [
-            {
-              id: createEmptyHarvestLot().id,
-              nature: "Stock frigo",
-              colis: summary.remainingFrigoColis > 0 ? String(summary.remainingFrigoColis) : "",
-              poidsNetKg: String(Number(summary.remainingFrigoKg.toFixed(2))),
-            },
-          ];
-
-    const preLines = lotsToSaleLines(frigoLots);
+    // A stock balance is not a measured shipment. Start with an empty exit line.
+    const preLines = [createEmptySaleLine()];
     setExitBordereau(createEmptyBordereau(todayIso, preLines));
     setExitDirectBlock(createEmptyDirectBlock(preLines));
   }
 
   function handleSaveFrigoExit() {
-    if (!exitRecord) return;
-    const summary = getRecordFinancialSummary(exitRecord);
+    if (!exitRecord || !canEdit) return;
+    const current = records.find(r => r.id === exitRecord.id);
+    if (!current) return;
+    const summary = getRecordFinancialSummary(current);
+    if (summary.remainingFrigoKg === null) {
+      toast.error(isAr ? "وزن المخزون غير مؤكد" : "Poids du stock non confirmé : sortie bloquée.");
+      return;
+    }
 
     let newExit: FrigoExitEntry;
     if (exitMode === "mandataire") {
       const t = computeBordereauTotals(exitBordereau);
-      if (t.totalPoidsNet <= 0) {
+      if (measuredLotsKg(exitBordereau.lines) === null || t.totalPoidsNet <= 0) {
         toast.error(isAr ? "يرجى إدخال الوزن الخارج من التبريد" : "Veuillez saisir le poids net sorti du frigo.");
         return;
       }
-      if (t.totalPoidsNet > summary.remainingFrigoKg + 0.5) {
+      if (!canExitMeasuredKg(summary.remainingFrigoKg, measuredLotsKg(exitBordereau.lines))) {
         toast.error(
           isAr
             ? `الوزن (${formatNumber(t.totalPoidsNet)} كغ) يتجاوز المخزون المتبقي (${formatNumber(summary.remainingFrigoKg)} كغ)`
@@ -1025,11 +1023,11 @@ export function RecolteFruitsFrais({
       const totalKg = exitDirectBlock.lines.reduce((s, l) => s + parseNum(l.poidsNetKg), 0);
       const totalColis = exitDirectBlock.lines.reduce((s, l) => s + parseNum(l.colis), 0);
       const gross = exitDirectBlock.lines.reduce((s, l) => s + parseNum(l.poidsNetKg) * parseNum(l.prixUnitaire), 0);
-      if (totalKg <= 0) {
+      if (measuredLotsKg(exitDirectBlock.lines) === null || totalKg <= 0) {
         toast.error(isAr ? "يرجى إدخال الوزن الخارج من التبريد" : "Veuillez saisir le poids net sorti du frigo.");
         return;
       }
-      if (totalKg > summary.remainingFrigoKg + 0.5) {
+      if (!canExitMeasuredKg(summary.remainingFrigoKg, measuredLotsKg(exitDirectBlock.lines))) {
         toast.error(
           isAr
             ? `الوزن (${formatNumber(totalKg)} كغ) يتجاوز المخزون المتبقي (${formatNumber(summary.remainingFrigoKg)} كغ)`
@@ -1053,11 +1051,11 @@ export function RecolteFruitsFrais({
       };
     }
 
-    const nextExits = [...(exitRecord.frigoExits || []), newExit];
-    const updatedRecord: FreshFruitHarvestRecord = { ...exitRecord, frigoExits: nextExits };
+    const nextExits = [...(current.frigoExits || []), newExit];
+    const updatedRecord: FreshFruitHarvestRecord = { ...current, frigoExits: nextExits };
     const nextFin = getRecordFinancialSummary(updatedRecord);
 
-    update(parcelId, "recolte", exitRecord.id, {
+    update(getRecordOwnerParcelId(current), "recolte", current.id, {
       frigoExits: nextExits,
       totalVente: Number(nextFin.grossSales.toFixed(2)),
       totalDeductionsMandataire: Number(nextFin.deductionsMandataire.toFixed(2)),
@@ -1076,6 +1074,9 @@ export function RecolteFruitsFrais({
       accountLabel: bd.accountLabel || buildAccountLabel(parcelIds),
     });
   }
+
+  const weightLabel = (weight: number | null, decimals = 1) =>
+    weight === null ? (isAr ? "وزن غير مكتمل" : "Poids incomplet") : `${formatNumber(weight, decimals)} kg`;
 
   const cls =
     "w-full min-w-0 max-w-full box-border rounded-lg border border-input bg-background px-2.5 py-1.5 text-xs sm:text-sm";
@@ -1123,11 +1124,11 @@ export function RecolteFruitsFrais({
             {isAr ? "الكمية الإجمالية المحصودة" : "Quantité totale récoltée"}
           </span>
           <p dir="ltr" className="text-base sm:text-lg font-black text-foreground">
-            {formatNumber(campaignKpis.sumKg, 1)} Kg
+            {weightLabel(campaignKpis.sumKg)}
           </p>
           <div className="flex flex-wrap gap-x-2 text-[10px] font-bold text-emerald-700 dark:text-emerald-300">
             {campaignKpis.sumColis > 0 && <span dir="ltr">{formatNumber(campaignKpis.sumColis, 0)} {isAr ? "صندوق" : "colis"}</span>}
-            {treeCount > 0 && (
+            {campaignKpis.yieldPerTree !== null && (
               <span dir="ltr">
                 {formatNumber(campaignKpis.yieldPerTree, 1)} Kg/{isAr ? "شجرة" : "arbre"}
               </span>
@@ -1141,7 +1142,7 @@ export function RecolteFruitsFrais({
             <span>{isAr ? "مخزون غرفة التبريد" : "Stock chambre froide"}</span>
           </span>
           <p dir="ltr" className="text-base sm:text-lg font-black text-sky-700 dark:text-sky-300">
-            {formatNumber(campaignKpis.sumFrigoRemKg, 1)} Kg
+            {weightLabel(campaignKpis.sumFrigoRemKg)}
           </p>
           {campaignKpis.sumFrigoRemColis > 0 && (
             <span dir="ltr" className="text-[10px] text-muted-foreground font-semibold">
@@ -1153,7 +1154,7 @@ export function RecolteFruitsFrais({
         <div className="col-span-2 sm:col-span-1 rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-3">
           <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300 flex items-center gap-1">
             <TrendingUp className="h-3 w-3 shrink-0" />
-            <span>{isAr ? "الربح الصافي الحقيقي للمزرعة" : "Bénéfice Net Réel Ferme"}</span>
+            <span>{isAr ? "الربح الصافي المسجل للمزرعة" : "Bénéfice net enregistré ferme"}</span>
           </span>
           <p
             dir="ltr"
@@ -1219,7 +1220,7 @@ export function RecolteFruitsFrais({
               </h4>
               <span className="text-[11px] font-black text-foreground" dir="ltr">
                 {formatNumber(step1Totals.totalColis, 0)} {isAr ? "صندوق" : "colis"} ·{" "}
-                {formatNumber(step1Totals.totalPoidsNetKg, 2)} kg
+                {step1Totals.weightComplete ? `${weightLabel(step1Totals.weightComplete ? step1Totals.totalPoidsNetKg : null, 2)}` : isAr ? "وزن غير مكتمل" : "Poids incomplet"}
               </span>
             </div>
 
@@ -1469,10 +1470,10 @@ export function RecolteFruitsFrais({
                         {formatNumber(step1Totals.totalColis, 0)} {isAr ? "صندوق" : "colis"}
                       </td>
                       <td dir="ltr" className="p-2 text-right font-mono text-emerald-700 dark:text-emerald-300">
-                        {formatNumber(step1Totals.totalPoidsNetKg, 2)} kg
+                        {weightLabel(step1Totals.weightComplete ? step1Totals.totalPoidsNetKg : null, 2)}
                       </td>
                       <td dir="ltr" className="p-2 text-center font-mono text-[11px] text-muted-foreground">
-                        {step1Totals.totalColis > 0
+                        {step1Totals.weightComplete && step1Totals.totalColis > 0
                           ? `${formatNumber(step1Totals.totalPoidsNetKg / step1Totals.totalColis, 2)} kg/c`
                           : "—"}
                       </td>
@@ -1621,7 +1622,7 @@ export function RecolteFruitsFrais({
               >
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-black">
                   <span className="flex items-center gap-1.5">
-                    {Math.abs(formFinancials.remainingToAssignKg) < 0.1 ? (
+                    {formFinancials.weightComplete && Math.abs(formFinancials.remainingToAssignKg) < 0.1 ? (
                       <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
                     ) : (
                       <AlertTriangle className="h-4 w-4 shrink-0" />
@@ -1632,16 +1633,16 @@ export function RecolteFruitsFrais({
                   </span>
                   <div dir="ltr" className="flex flex-wrap items-center gap-2 font-mono text-[11px]">
                     <span>
-                      {isAr ? "المحصود" : "Récolté"} : <strong>{formatNumber(step1Totals.totalPoidsNetKg, 2)} kg</strong>
+                      {isAr ? "المحصود" : "Récolté"} : <strong>{weightLabel(step1Totals.weightComplete ? step1Totals.totalPoidsNetKg : null, 2)}</strong>
                     </span>
                     <span>|</span>
                     <span>
-                      {isAr ? "الموزّع" : "Affecté"} : <strong>{formatNumber(formFinancials.assignedKg, 2)} kg</strong>
+                      {isAr ? "الموزّع" : "Affecté"} : <strong>{weightLabel(formFinancials.weightComplete ? formFinancials.assignedKg : null, 2)}</strong>
                     </span>
                     <span>|</span>
                     <span>
                       {isAr ? "المتبقي" : "Restant"} :{" "}
-                      <strong>{formatNumber(formFinancials.remainingToAssignKg, 2)} kg</strong>
+                      <strong>{weightLabel(formFinancials.weightComplete ? formFinancials.remainingToAssignKg : null, 2)}</strong>
                     </span>
                   </div>
                 </div>
@@ -1945,7 +1946,7 @@ export function RecolteFruitsFrais({
                     <div className="text-[11px] font-black text-sky-800 dark:text-sky-200 flex justify-end gap-3 pt-1 border-t border-sky-500/20">
                       <span dir="ltr">
                         {isAr ? "المخزن :" : "Stocké :"} {formatNumber(fbTotalColis, 0)} {isAr ? "صندوق" : "colis"} ·{" "}
-                        {formatNumber(fbTotalKg, 2)} kg
+                        {weightLabel(measuredLotsKg(fb.lots), 2)}
                       </span>
                     </div>
                   </div>
@@ -2160,7 +2161,7 @@ export function RecolteFruitsFrais({
                       );
                     })}
                     <div className="flex justify-between text-xs font-black text-emerald-800 dark:text-emerald-200 pt-1 border-t border-emerald-500/20">
-                      <span dir="ltr">{formatNumber(dbTotalKg, 2)} kg</span>
+                      <span dir="ltr">{weightLabel(measuredLotsKg(db.lines), 2)}</span>
                       <span dir="ltr">{formatDA(dbTotalDA, 2)}</span>
                     </div>
                   </div>
@@ -2209,7 +2210,7 @@ export function RecolteFruitsFrais({
                 {isAr ? "الكمية الإجمالية المحصودة" : "Quantité Totale récoltée"}
               </span>
               <strong dir="ltr">
-                {formatNumber(step1Totals.totalPoidsNetKg, 2)} kg · {formatNumber(step1Totals.totalColis, 0)}{" "}
+                {weightLabel(step1Totals.weightComplete ? step1Totals.totalPoidsNetKg : null, 2)} · {formatNumber(step1Totals.totalColis, 0)}{" "}
                 {isAr ? "صندوق" : "colis"}
               </strong>
             </div>
@@ -2234,11 +2235,11 @@ export function RecolteFruitsFrais({
             {formFinancials.frigoStoredKg > 0 && (
               <div className="flex justify-between text-sky-700 dark:text-sky-300 font-bold">
                 <span>❄️ {isAr ? "المخزون المودع في غرفة التبريد" : "Stock encore en chambre froide"}</span>
-                <span dir="ltr">{formatNumber(formFinancials.frigoStoredKg, 2)} kg</span>
+                <span dir="ltr">{weightLabel(completeWeightSum(activeFrigoBlocks.map(fb => measuredLotsKg(fb.lots))), 2)}</span>
               </div>
             )}
             <div className="flex justify-between border-t pt-2 text-sm sm:text-base font-black">
-              <span>{isAr ? "الربح الصافي الحقيقي للمزرعة" : "Bénéfice Net Réel Ferme"}</span>
+              <span>{formFinancials.weightComplete ? (isAr ? "الربح الصافي الحقيقي للمزرعة" : "Bénéfice Net Réel Ferme") : (isAr ? "الحساب المالي غير مكتمل" : "Calcul financier incomplet")}</span>
               <span
                 dir="ltr"
                 className={
@@ -2268,7 +2269,7 @@ export function RecolteFruitsFrais({
             <button
               type="button"
               onClick={handleSaveHarvest}
-              disabled={!date || (step1Totals.totalPoidsNetKg <= 0 && step1Totals.totalColis <= 0)}
+              disabled={!date || !formFinancials.weightComplete || step1Totals.totalPoidsNetKg <= 0}
               className="inline-flex items-center gap-1.5 rounded-xl bg-primary px-4 py-2 text-xs font-black text-primary-foreground disabled:opacity-50 cursor-pointer"
             >
               <Save className="h-3.5 w-3.5" />
@@ -2330,7 +2331,9 @@ export function RecolteFruitsFrais({
                       : `🔀 ${isAr ? "مختلط" : "Mixte"}`;
 
               const statusBadge =
-                fin.remainingFrigoKg > 0.1 && dest === "frigo"
+                fin.remainingFrigoKg === null
+                  ? { label: isAr ? "وزن المخزون غير مؤكد" : "Stock : poids incomplet", cls: "bg-amber-500/15 text-amber-800 dark:text-amber-200" }
+                  : fin.remainingFrigoKg > 0.1 && dest === "frigo"
                   ? { label: isAr ? "في المخزون" : "En stock", cls: "bg-sky-500/15 text-sky-800 dark:text-sky-200" }
                   : (firstBd?.paymentStatus || r.paymentStatus) === "en_attente"
                     ? { label: isAr ? "قيد الانتظار" : "En attente", cls: "bg-amber-500/15 text-amber-800 dark:text-amber-200" }
@@ -2348,7 +2351,7 @@ export function RecolteFruitsFrais({
                       </span>
                       <span className="text-muted-foreground">—</span>
                       <span dir="ltr" className="font-black text-primary">
-                        {formatNumber(fin.totalKg, 1)} kg
+                        {weightLabel(fin.totalKg)}
                         {fin.totalColis > 0 ? ` (${formatNumber(fin.totalColis, 0)} ${isAr ? "صندوق" : "colis"})` : ""}
                       </span>
                       <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-bold text-foreground">
@@ -2399,7 +2402,10 @@ export function RecolteFruitsFrais({
                             type="button"
                             onClick={() => handleEditRecord(r)}
                             className="p-1 rounded-md text-muted-foreground hover:text-emerald-700 hover:bg-emerald-500/10 transition cursor-pointer"
-                            title={isAr ? "تعديل" : "Modifier"}
+                            disabled={!canEditExistingHarvest(r)}
+                            title={!canEditExistingHarvest(r)
+                              ? (isAr ? "مطابقة السجل التاريخي مطلوبة" : "Rapprochement historique requis")
+                              : (isAr ? "تعديل" : "Modifier")}
                           >
                             <Pencil className="h-3.5 w-3.5" />
                           </button>
@@ -2415,6 +2421,17 @@ export function RecolteFruitsFrais({
                       )}
                     </div>
                   </div>
+
+                  {!canEditExistingHarvest(r) && (
+                    <p className="text-[11px] text-amber-800 dark:text-amber-200">
+                      {isAr ? "سجل تاريخي محفوظ دون تحويل تلقائي؛ المطابقة مطلوبة." : "Historique conservé sans conversion automatique : rapprochement requis."}
+                    </p>
+                  )}
+                  {fin.remainingFrigoKg === null && (
+                    <p className="text-[11px] text-amber-800 dark:text-amber-200">
+                      {isAr ? "الخروج محظور حتى تأكيد وزن المخزون." : "Sortie bloquée jusqu’à confirmation du poids du stock."}
+                    </p>
+                  )}
 
                   {/* Détail financier compact */}
                   <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-muted-foreground">
@@ -2434,7 +2451,7 @@ export function RecolteFruitsFrais({
                   </div>
 
                   {/* Suivi Stock Chambre Froide + Sorties */}
-                  {fin.storedKg > 0 && (
+                  {(fin.storedKg === null || fin.storedKg > 0 || (r.frigoExits || []).length > 0) && (
                     <div className="rounded-xl border border-sky-500/30 bg-sky-500/5 p-2.5 space-y-2">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="font-bold text-sky-800 dark:text-sky-200 flex items-center gap-1.5">
@@ -2442,12 +2459,12 @@ export function RecolteFruitsFrais({
                           <span>
                             {r.frigoName || (isAr ? "غرفة التبريد" : "Chambre froide")} :{" "}
                             <strong dir="ltr">
-                              {formatNumber(fin.remainingFrigoKg, 1)} / {formatNumber(fin.storedKg, 1)} kg
+                              {weightLabel(fin.remainingFrigoKg)} / {weightLabel(fin.storedKg)}
                             </strong>{" "}
                             {isAr ? "متبقي" : "restants"}
                           </span>
                         </span>
-                        {canEdit && fin.remainingFrigoKg > 0.1 && (
+                        {canEdit && fin.remainingFrigoKg !== null && fin.remainingFrigoKg > 0.1 && (
                           <button
                             type="button"
                             onClick={() => openFrigoExitModal(r)}
@@ -2473,7 +2490,7 @@ export function RecolteFruitsFrais({
                                   {formatDateFR(ex.date)}
                                 </strong>{" "}
                                 · {ex.mode === "mandataire" ? "🤝" : "🏪"} {ex.buyerName} (
-                                <span dir="ltr">{formatNumber(ex.qty, 1)} kg</span>)
+                                <span dir="ltr">{recordedExitKg(ex) === null ? (isAr ? "وحدة تاريخية غير مؤكدة" : "Unité historique non confirmée") : weightLabel(recordedExitKg(ex))}</span>)
                               </span>
                               <div className="flex items-center gap-1.5">
                                 <span dir="ltr" className="font-bold text-emerald-700 dark:text-emerald-300">
