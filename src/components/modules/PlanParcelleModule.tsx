@@ -1,4 +1,4 @@
-import { useMemo, useState, useEffect } from "react";
+import { useMemo, useState, useEffect, useRef } from "react";
 import {
   AlertCircle,
   Camera,
@@ -19,7 +19,6 @@ import {
   treeKey,
   useTreeActions,
   useTrees,
-  pushAlert,
   type Pollinator,
   type Problem,
   type Tree,
@@ -28,14 +27,10 @@ import {
 import { useParcel } from "@/lib/parcel-store";
 import { useAlertActions, type AlertKind } from "@/lib/cloud/alerts";
 import { toast } from "sonner";
+import { declaredPlanDimension, explicitMeasurement, recordedPositions, MAX_PLAN_DIM } from "@/lib/parcel-plan-safety";
 
 const ENG_PHONE_KEY = "doula-engineer-phone";
-const MAX_DIM = 200;
-
-function parseDim(s: string, fallback: number) {
-  const n = parseInt((s || "").replace(/\D/g, ""), 10);
-  return Number.isFinite(n) && n > 0 && n <= MAX_DIM ? n : fallback;
-}
+const MAX_DIM = MAX_PLAN_DIM;
 
 export function PlanParcelleModule({
   parcelId,
@@ -50,10 +45,15 @@ export function PlanParcelleModule({
   const { create: createCloudAlert } = useAlertActions();
 
   // L = lignes (depuis nbLignes), P = arbres / ligne (depuis arbresLigne)
-  const defaultL = parseDim(parcel?.info.nbLignes || "", 10);
-  const defaultP = parseDim(parcel?.info.arbresLigne || parcel?.info.nbArbres || "", 20);
-  const [nbL, setNbL] = useState(defaultL);
-  const [nbP, setNbP] = useState(defaultP);
+  const defaultL = declaredPlanDimension(parcel?.info.nbLignes);
+  const defaultP = declaredPlanDimension(parcel?.info.arbresLigne);
+  const [previewL, setPreviewL] = useState<string | null>(null);
+  const [previewP, setPreviewP] = useState<string | null>(null);
+  useEffect(() => { setPreviewL(null); setPreviewP(null); setOpenCell(null); }, [parcelId]);
+  const nbL = previewL === null ? defaultL : declaredPlanDimension(previewL);
+  const nbP = previewP === null ? defaultP : declaredPlanDimension(previewP);
+  const confirmedGrid = defaultL !== null && defaultP !== null && nbL === defaultL && nbP === defaultP;
+  const outsidePositions = useMemo(() => recordedPositions(trees).filter(({l,p}) => !confirmedGrid || l > (nbL ?? 0) || p > (nbP ?? 0)), [trees,confirmedGrid,nbL,nbP]);
   const [showSettings, setShowSettings] = useState(false);
   const [openCell, setOpenCell] = useState<{ l: number; p: number } | null>(null);
 
@@ -68,41 +68,53 @@ export function PlanParcelleModule({
 
   // Affichage inversé : lignes de la grille = P (arbre), colonnes = L (ligne)
   const grid = useMemo(() => {
-    const g: { l: number; p: number; tree: Tree }[][] = [];
+    const g: { l: number; p: number; tree?: Tree }[][] = [];
+    if (nbL === null || nbP === null) return g;
     for (let p = 1; p <= nbP; p++) {
-      const row: { l: number; p: number; tree: Tree }[] = [];
+      const row: { l: number; p: number; tree?: Tree }[] = [];
       for (let l = 1; l <= nbL; l++) {
-        row.push({ l, p, tree: getTree(parcelId, treeKey(l, p)) });
+        row.push({ l, p, tree: trees[treeKey(l, p)] });
       }
       g.push(row);
     }
     return g;
   }, [nbL, nbP, parcelId, trees]);
 
-  function commitTree(l: number, p: number, patch: Partial<Tree>, problem: Problem | null) {
-    const key = treeKey(l, p);
-    update(parcelId, key, problem ? { ...patch, problem } : patch);
-    if (problem && problem !== "aucun") {
-      pushAlert({ parcelId, treeKey: key, problem });
-      const kind: AlertKind =
-        problem === "fuite" ? "fuite" : problem === "tuyau" ? "tuyau" : "maladie";
-      createCloudAlert.mutate(
-        {
-          parcel_id: parcelId,
-          type: kind,
-          comment: `Arbre L${l} • P${p}${patch.notes ? ` — ${patch.notes}` : ""}`,
-          l,
-          p,
-        },
-        {
-          onSuccess: () => toast.success("Anomalie enregistrée"),
-          onError: (e) => toast.error(e.message),
-        },
-      );
-    } else {
-      toast.success("Fiche arbre mise à jour");
-    }
-    setOpenCell(null);
+  const savingRef=useRef(false);
+  const [saving,setSaving]=useState(false);
+  const [alertOutcome,setAlertOutcome]=useState<"none"|"queued"|"uncertain">("none");
+  useEffect(()=>setAlertOutcome("none"),[parcelId,openCell?.l,openCell?.p]);
+  async function commitTree(l: number, p: number, patch: Partial<Tree>, problem: Problem | null) {
+    if (!canEdit || savingRef.current) return;
+    const key=treeKey(l,p), old=trees[key];
+    if (!old && (!confirmedGrid || l<1 || p<1 || l>(defaultL??0) || p>(defaultP??0))) { toast.error("Position non confirmée"); return; }
+    savingRef.current=true;setSaving(true);
+    try {
+      if(problem && problem!=="aucun") {
+        if(alertOutcome!=="none") { toast.error("Vérifier cette anomalie avant une nouvelle déclaration."); return; }
+        const kind:AlertKind=problem === "fuite" ? "fuite" : problem === "tuyau" ? "tuyau" : "maladie";
+        try {
+          // Une seule soumission via la file hors ligne existante.
+          await createCloudAlert.mutateAsync({parcel_id:parcelId,type:kind,comment:`Arbre L${l} • P${p}${patch.notes ? ` — ${patch.notes}` : ""}`,l,p});
+          setAlertOutcome("queued");
+          toast.success("Anomalie ajoutée à la file de synchronisation");
+        } catch {
+          setAlertOutcome("uncertain");
+          toast.error("Anomalie non confirmée ; brouillon conservé. Vérifier la liste avant une nouvelle déclaration.");
+          return;
+        }
+      }
+      try {
+        // Une anomalie seule sur position non observée ne crée jamais un arbre fictif.
+        if(Object.keys(patch).length || old && problem) {
+          update(parcelId,key,problem ? {...patch,problem} : patch);
+          toast.info("Fiche enregistrée localement ; synchronisation à confirmer");
+        }
+        setOpenCell(null);
+      } catch {
+        toast.error("Fiche locale non confirmée ; brouillon conservé.");
+      }
+    } finally { savingRef.current=false;setSaving(false); }
   }
 
   function whatsappMessage(l: number, p: number, tree: Tree) {
@@ -112,7 +124,7 @@ export function PlanParcelleModule({
       `🌳 Alerte Maladie\n` +
       `Parcelle : ${parcel?.name || parcelId}\n` +
       `Position : L${l} • P${p}\n` +
-      `Hauteur : ${tree.heightCm || "?"} m · Tronc : ${tree.trunkMm || "?"} cm\n` +
+      `Hauteur : ${tree.heightCm || "?"} · Tronc : ${tree.trunkMm || "?"} (unités historiques à confirmer)\n` +
       `Fiche : ${link}`
     );
   }
@@ -135,7 +147,7 @@ export function PlanParcelleModule({
     <div className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border bg-card px-3 py-2">
         <div className="text-xs text-muted-foreground">
-          Matrice {nbP} P × {nbL} L · cliquez une case pour ouvrir la fiche arbre
+          {nbL !== null && nbP !== null ? `Matrice ${nbP} P × ${nbL} L` : "Dimensions à renseigner dans les Infos de la parcelle"} · cases grises : positions non observées
         </div>
         <button
           onClick={() => setShowSettings((v) => !v)}
@@ -153,8 +165,8 @@ export function PlanParcelleModule({
               type="number"
               min={1}
               max={MAX_DIM}
-              value={nbL}
-              onChange={(e) => setNbL(Math.max(1, Math.min(MAX_DIM, parseInt(e.target.value || "1", 10))))}
+              value={previewL ?? defaultL ?? ""}
+              onChange={(e) => setPreviewL(e.target.value)}
               className="mt-1 w-full rounded border border-input bg-background px-2 py-1 text-sm text-foreground"
             />
           </label>
@@ -164,8 +176,8 @@ export function PlanParcelleModule({
               type="number"
               min={1}
               max={MAX_DIM}
-              value={nbP}
-              onChange={(e) => setNbP(Math.max(1, Math.min(MAX_DIM, parseInt(e.target.value || "1", 10))))}
+              value={previewP ?? defaultP ?? ""}
+              onChange={(e) => setPreviewP(e.target.value)}
               className="mt-1 w-full rounded border border-input bg-background px-2 py-1 text-sm text-foreground"
             />
           </label>
@@ -181,6 +193,7 @@ export function PlanParcelleModule({
         </div>
       )}
 
+      {!confirmedGrid && <p className="rounded border p-2 text-xs text-muted-foreground">Aperçu non confirmé : renseigner les dimensions dans Infos avant de saisir de nouvelles positions. Les fiches existantes restent visibles.</p>}
       <Legend showApplePollinators={parcel?.type === "pommier"} />
 
       <div className="w-full overflow-x-auto rounded-xl border bg-card p-3">
@@ -188,7 +201,7 @@ export function PlanParcelleModule({
           {/* En-tête : L1, L2, ... */}
           <div className="flex">
             <div className="w-8 shrink-0" />
-            {Array.from({ length: nbL }, (_, i) => (
+            {Array.from({ length: nbL ?? 0 }, (_, i) => (
               <div
                 key={i}
                 className="flex h-6 w-7 shrink-0 items-center justify-center text-[9px] text-muted-foreground"
@@ -207,16 +220,17 @@ export function PlanParcelleModule({
                 <button
                   key={l}
                   onClick={() => setOpenCell({ l, p })}
-                  className="relative h-7 w-7 shrink-0 border border-background"
-                  style={{ background: VITALITY_COLOR[tree.vitality] }}
-                  title={`L${l} P${p} · ${VITALITY_LABEL[tree.vitality]}`}
+                  disabled={!confirmedGrid && !tree}
+                  className="relative h-7 w-7 shrink-0 border border-background disabled:opacity-50"
+                  style={{ background: tree ? VITALITY_COLOR[tree.vitality] : "#9ca3af" }}
+                  title={`L${l} P${p} · ${tree ? VITALITY_LABEL[tree.vitality] : "Position non observée"}`}
                 >
-                  {tree.pollinator && (
+                  {tree?.pollinator && (
                     <span className="absolute inset-0 flex items-center justify-center text-[9px] font-bold text-white drop-shadow">
                       {tree.pollinator}
                     </span>
                   )}
-                  {tree.problem !== "aucun" && (
+                  {tree && tree.problem !== "aucun" && (
                     <span className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-destructive ring-1 ring-background" />
                   )}
                 </button>
@@ -226,18 +240,19 @@ export function PlanParcelleModule({
         </div>
       </div>
 
+      {outsidePositions.length > 0 && <section className="rounded border p-3"><p className="text-xs font-medium">Positions enregistrées hors de la grille confirmée</p><div className="mt-2 flex flex-wrap gap-2">{outsidePositions.map(({l,p,tree})=><button key={treeKey(l,p)} type="button" className="rounded border px-2 py-1 text-xs" onClick={()=>setOpenCell({l,p})}>L{l} P{p} · {VITALITY_LABEL[tree.vitality]}</button>)}</div></section>}
       {openCell && (
         <TreeSheet
           parcelId={parcelId}
           parcelName={parcel?.name || parcelId}
           l={openCell.l}
           p={openCell.p}
-          canEdit={canEdit}
-          onClose={() => setOpenCell(null)}
-          onCommit={(patch, problem) => {
-            commitTree(openCell.l, openCell.p, patch, problem);
-            setOpenCell(null);
-          }}
+          canEdit={canEdit && !saving && (confirmedGrid || Boolean(trees[treeKey(openCell.l,openCell.p)]))}
+          observed={Object.hasOwn(trees,treeKey(openCell.l,openCell.p))}
+          saving={saving}
+          alertOutcome={alertOutcome}
+          onClose={() => { if(!saving) setOpenCell(null); }}
+          onCommit={(patch, problem) => { void commitTree(openCell.l, openCell.p, patch, problem); }}
           whatsappUrl={whatsappUrl}
           copyWhatsapp={copyWhatsapp}
           engPhone={engPhone}
@@ -267,7 +282,7 @@ function Legend({ showApplePollinators = false }: { showApplePollinators?: boole
         </span>
       ))}
       {showApplePollinators && (
-        <span className="ml-auto text-muted-foreground">G = Golden · S = Granny Smith</span>
+        <span className="ml-auto text-muted-foreground">G = Golden · S = Granny Smith · P = variété non précisée</span>
       )}
     </div>
   );
@@ -279,6 +294,9 @@ function TreeSheet({
   l,
   p,
   canEdit,
+  observed,
+  saving,
+  alertOutcome,
   onClose,
   onCommit,
   whatsappUrl,
@@ -290,17 +308,22 @@ function TreeSheet({
   l: number;
   p: number;
   canEdit: boolean;
+  observed: boolean;
+  saving: boolean;
+  alertOutcome: "none" | "queued" | "uncertain";
   onClose: () => void;
   onCommit: (patch: Partial<Tree>, problem: Problem | null) => void;
   whatsappUrl: (l: number, p: number, tree: Tree) => string;
   copyWhatsapp: (l: number, p: number, tree: Tree) => Promise<void>;
   engPhone: string;
 }) {
-  const initial = getTree(parcelId, treeKey(l, p));
+  const [initial] = useState(() => getTree(parcelId, treeKey(l, p)));
   // Brouillon local — rien n'est sauvegardé tant que l'utilisateur n'a pas validé
   const [draft, setDraft] = useState<Tree>(initial);
   const [pendingProblem, setPendingProblem] = useState<Problem | null>(null);
   const [dirty, setDirty] = useState(false);
+  const [observedAtOpen] = useState(observed);
+  const [vitalityChosen,setVitalityChosen] = useState(observed);
 
   function patch(p: Partial<Tree>) {
     setDraft((d) => ({ ...d, ...p }));
@@ -324,8 +347,21 @@ function TreeSheet({
     setDirty(true);
   }
 
-  function handleValidate() {
-    onCommit(draft, pendingProblem);
+  function handleValidate(withAlert=true) {
+    if (!canEdit || !dirty || saving || (withAlert && alertOutcome!=="none")) return;
+    const problemToCommit=withAlert ? pendingProblem : null;
+    if(observed!==observedAtOpen){toast.error("La fiche a changé : fermer et rouvrir avant validation.");return;}
+    const changed: Partial<Tree> = {};
+    for (const key of ["vitality","pollinator","heightCm","trunkMm","photos","notes"] as const) {
+      if (JSON.stringify(draft[key]) !== JSON.stringify(initial[key])) Object.assign(changed, { [key]: draft[key] });
+    }
+    if (!observedAtOpen && !vitalityChosen) {
+      if (!Object.keys(changed).length && problemToCommit && problemToCommit !== "aucun") { onCommit({},problemToCommit); return; }
+      toast.error("Préciser la vitalité avant de créer une fiche arbre, ou signaler seulement une anomalie."); return;
+    }
+    if (!observedAtOpen) changed.vitality = draft.vitality;
+    for (const key of ["heightCm","trunkMm"] as const) if(changed[key] !== undefined) { const n=explicitMeasurement(changed[key]!); if(n===undefined){toast.error("Mesure invalide : saisir une valeur positive ou laisser vide.");return;} changed[key]=n===null?"":String(n); }
+    onCommit(changed, problemToCommit);
   }
 
   const VITALITIES: Vitality[] = ["sain", "replante", "faible", "mort", "oublie"];
@@ -361,11 +397,11 @@ function TreeSheet({
               <button
                 key={v}
                 disabled={!canEdit}
-                onClick={() => patch({ vitality: v })}
+                onClick={() => {setVitalityChosen(true);patch({ vitality: v });}}
                 className={`rounded-md border px-2 py-1 text-xs font-medium ${
-                  draft.vitality === v ? "border-transparent text-white" : "border-input bg-background text-foreground"
+                  vitalityChosen && draft.vitality === v ? "border-transparent text-white" : "border-input bg-background text-foreground"
                 }`}
-                style={draft.vitality === v ? { background: VITALITY_COLOR[v] } : undefined}
+                style={vitalityChosen && draft.vitality === v ? { background: VITALITY_COLOR[v] } : undefined}
               >
                 {VITALITY_LABEL[v]}
               </button>
@@ -376,7 +412,7 @@ function TreeSheet({
         {/* Mesures */}
         <div className="mt-4 grid grid-cols-2 gap-2">
           <label className="text-xs text-muted-foreground">
-            Hauteur (m)
+            Hauteur (cm) — ancienne valeur à confirmer
             <input
               disabled={!canEdit}
               inputMode="decimal"
@@ -386,7 +422,7 @@ function TreeSheet({
             />
           </label>
           <label className="text-xs text-muted-foreground">
-            Diamètre tronc (cm)
+            Diamètre tronc (mm) — ancienne valeur à confirmer
             <input
               disabled={!canEdit}
               inputMode="decimal"
@@ -526,6 +562,7 @@ function TreeSheet({
           )}
         </div>
 
+        {alertOutcome!=="none" && <div role="status" className="mt-3 rounded border p-2 text-xs text-muted-foreground">{alertOutcome==="queued"?"Anomalie mise en file ; la fiche arbre reste à enregistrer.":"Anomalie non confirmée. Vérifier la liste avant toute nouvelle déclaration ; brouillon conservé."}<button type="button" disabled={saving||!canEdit} className="ml-2 rounded border px-2 py-1" onClick={()=>handleValidate(false)}>Enregistrer la fiche seule</button></div>}
         {/* Actions */}
         <div className="mt-5 flex items-center justify-end gap-2 border-t pt-3">
           <button
@@ -535,8 +572,8 @@ function TreeSheet({
             Annuler
           </button>
           <button
-            disabled={!canEdit || !dirty}
-            onClick={handleValidate}
+            disabled={!canEdit || !dirty || saving || alertOutcome!=="none"}
+            onClick={() => handleValidate()}
             className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-2 text-xs font-semibold text-primary-foreground disabled:opacity-50"
           >
             <Save className="h-3.5 w-3.5" /> Valider

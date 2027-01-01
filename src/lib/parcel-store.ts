@@ -10,44 +10,6 @@ type Overrides = Record<string, { info?: Partial<ParcelInfo>; status?: ParcelSta
 let overrides: Overrides = {};
 const listeners = new Set<() => void>();
 
-function reconcileParcelSurfaces(): boolean {
-  let changed = false;
-  const EXPECTED_SURFACES: Record<string, string> = {
-    p1: "2,00",
-    p2: "2,00",
-    p3: "2,00",
-    p4: "2,00",
-    nablara: "2,00",
-    redix25: "2,00",
-    pommier1: "1,00",
-    pommier2: "1,00",
-  };
-
-  for (const [id, targetSurface] of Object.entries(EXPECTED_SURFACES)) {
-    const o = overrides[id];
-    const currentSurface = o?.info?.surface?.trim();
-    if (
-      currentSurface === "2,16" ||
-      currentSurface === "2.16" ||
-      currentSurface === "1,6" ||
-      currentSurface === "1.6" ||
-      currentSurface === "1,60" ||
-      currentSurface === "1.60"
-    ) {
-      overrides[id] = {
-        ...overrides[id],
-        info: {
-          ...(overrides[id]?.info || {}),
-          surface: targetSurface,
-        },
-      };
-      changed = true;
-    }
-  }
-
-  return changed;
-}
-
 function load() {
   if (typeof window === "undefined") return;
   try {
@@ -55,9 +17,6 @@ function load() {
     if (raw) overrides = JSON.parse(raw);
   } catch {
     overrides = {};
-  }
-  if (reconcileParcelSurfaces()) {
-    persist();
   }
 }
 load();
@@ -93,24 +52,13 @@ export async function fetchCloudParcels() {
       .select("*");
 
     if (!error && cloudParcels) {
-      if (cloudParcels.length === 0) {
-        // La table est encore vide dans Supabase Cloud : on initialise les 12 parcelles
-        void seedBaselineParcelsToCloud();
-        return;
-      }
+      // Une lecture vide (par exemple RLS) ne prouve pas que la ferme est vide.
+      if (cloudParcels.length === 0) return;
 
       let changed = false;
       for (const cp of cloudParcels) {
         const meta = typeof cp.metadata === "object" && cp.metadata !== null ? (cp.metadata as any) : {};
         const info = { ...(meta.info || {}) };
-
-        // Rectification des surfaces erronées historiques stockées dans Supabase
-        const s = String(info.surface || "").trim();
-        if (s === "2,16" || s === "2.16") {
-          info.surface = "2,00";
-        } else if (s === "1,6" || s === "1.6" || s === "1,60" || s === "1.60") {
-          info.surface = "1,00";
-        }
 
         const currentO = overrides[cp.id] || {};
 
@@ -123,45 +71,12 @@ export async function fetchCloudParcels() {
         changed = true;
       }
 
-      if (reconcileParcelSurfaces()) {
-        changed = true;
-      }
-
       if (changed) {
         persist();
       }
     }
   } catch (err) {
     console.debug("[parcel-store] cloud fetch skipped", err);
-  }
-}
-
-/**
- * Initialise les parcelles de référence dans Supabase Cloud
- * pour garantir l'intégrité relationnelle (notamment module_records).
- */
-async function seedBaselineParcelsToCloud() {
-  try {
-    const rows = PARCELS.map((p, idx) => {
-      const o = overrides[p.id] || {};
-      const info = { ...p.info, ...(o.info || {}) };
-      return {
-        id: p.id,
-        farm_id: FARM_ID,
-        name: o.name || p.name,
-        type: p.type,
-        status: o.status || p.status,
-        position: idx + 1,
-        rows_count: parseInt(info.nbLignes || "0", 10) || 0,
-        trees_per_row: parseInt(info.arbresLigne || "0", 10) || 0,
-        metadata: { info } as any,
-        updated_at: new Date().toISOString(),
-      };
-    });
-
-    await supabase.from("parcels").upsert(rows, { onConflict: "id" });
-  } catch (err) {
-    console.debug("[parcel-store] seeding baseline parcels skipped", err);
   }
 }
 
