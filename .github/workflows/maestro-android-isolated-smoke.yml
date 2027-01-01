@@ -1,0 +1,156 @@
+name: Android TEST isolé — smoke non authentifié
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  isolated-launch:
+    name: Démarrage sandbox sans authentification (API 34)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Install dependencies
+        run: npm ci
+      - name: Build web assets (strict sandbox)
+        env:
+          VITE_ISOLATED_TEST_MODE: "true"
+          VITE_SUPABASE_URL: "https://isolated-test.doula-agro.invalid"
+          VITE_SUPABASE_PUBLISHABLE_KEY: "FICTIVE_NOT_A_REAL_KEY"
+        run: |
+          set -euo pipefail
+          test "$VITE_ISOLATED_TEST_MODE" = true
+          test "$VITE_SUPABASE_URL" = "https://isolated-test.doula-agro.invalid"
+          test "$VITE_SUPABASE_PUBLISHABLE_KEY" = "FICTIVE_NOT_A_REAL_KEY"
+          npm run build:mobile
+          test -f dist/index.html
+          grep -RaqF "https://isolated-test.doula-agro.invalid" dist/assets
+          if grep -RaqF "https://krmvdahejfczrziobesi.supabase.co" dist/assets; then
+            echo "Refus : URL officielle présente dans le bundle TEST."
+            exit 1
+          fi
+      - name: Sync Capacitor Android project
+        run: npx cap sync android
+      - name: Build isolated APK only
+        working-directory: android
+        run: |
+          set -euo pipefail
+          sed -i 's/\r$//' gradlew
+          chmod +x gradlew
+          # A CI-only debug overlay; never alter the tracked main manifest.
+          overlay=app/src/debug/AndroidManifest.xml
+          test ! -L app/src/debug
+          if [ -e "$overlay" ] || [ -L "$overlay" ]; then
+            echo "Refus : overlay debug préexistant."
+            exit 1
+          fi
+          main_sha=$(sha256sum app/src/main/AndroidManifest.xml | cut -d' ' -f1)
+          mkdir -p app/src/debug
+          trap 'rm -f -- "$overlay"' EXIT
+          cat > "$overlay" <<'XML'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android"
+                    xmlns:tools="http://schemas.android.com/tools">
+            <uses-permission android:name="android.permission.INTERNET" tools:node="remove" />
+            <uses-permission-sdk-23 android:name="android.permission.INTERNET" tools:node="remove" />
+            <application android:allowBackup="false"
+                         android:usesCleartextTraffic="false"
+                         tools:replace="android:allowBackup,android:usesCleartextTraffic" />
+          </manifest>
+          XML
+          ./gradlew assembleDebug -PisolatedTestBuild --no-daemon
+          rm -f -- "$overlay"
+          trap - EXIT
+          test "$main_sha" = "$(sha256sum app/src/main/AndroidManifest.xml | cut -d' ' -f1)"
+          test ! -e "$overlay"
+      - name: Verify test package before install
+        run: |
+          set -euo pipefail
+          APK=android/app/build/outputs/apk/debug/doula-agro-debug.apk
+          test -f "$APK"
+          BUILD_TOOLS_DIR=$(ls -d "${ANDROID_HOME}/build-tools/"* | sort -V | tail -n 1)
+          BADGING=$("$BUILD_TOOLS_DIR/aapt2" dump badging "$APK")
+          if ! grep -Fq "package: name='com.fermemalek.doulaagro.test'" <<< "$BADGING"; then
+            echo "Refus : identifiant APK TEST non confirmé."
+            exit 1
+          fi
+          PERMS=$("$BUILD_TOOLS_DIR/aapt2" dump permissions "$APK")
+          if ! grep -Fq "android.permission.CAMERA" <<< "$PERMS" || grep -Fq "android.permission.INTERNET" <<< "$PERMS"; then
+            echo "Refus : absence d'INTERNET non confirmée dans APK TEST."
+            exit 1
+          fi
+          MANIFEST_TREE=$("$BUILD_TOOLS_DIR/aapt2" dump xmltree "$APK" --file AndroidManifest.xml)
+          if [ -z "$MANIFEST_TREE" ] || grep -Fq "android.permission.INTERNET" <<< "$MANIFEST_TREE"; then
+            echo "Refus : déclaration réseau détectée ou manifest APK illisible."
+            exit 1
+          fi
+          for attr in allowBackup usesCleartextTraffic; do
+            if ! grep -Eq "^[[:space:]]*A: android:${attr}\\([^)]*\\)=(\\(type 0x12\\)0x0+|false)([[:space:]]+\\(Raw:[[:space:]]*\"false\"\\))?[[:space:]]*$" <<< "$MANIFEST_TREE"; then
+              echo "Refus : ${attr}=false non confirmé dans APK TEST."
+              exit 1
+            fi
+          done
+          echo "PASS: APK TEST sans permission INTERNET, allowBackup=false, usesCleartextTraffic=false."
+          # Verify the actual packaged Capacitor web assets, not merely dist/.
+          python3 -I - "$APK" <<'PY'
+          import sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as apk:
+              files = [n for n in apk.namelist() if n.startswith("assets/public/") and n.endswith(".js")]
+              if "assets/public/index.html" not in apk.namelist() or not files:
+                  raise SystemExit("Missing packaged web assets")
+              fake = False
+              for name in files:
+                  content = apk.read(name)
+                  if b"https://krmvdahejfczrziobesi.supabase.co" in content:
+                      raise SystemExit("Refus: endpoint officiel dans APK TEST")
+                  fake |= b"https://isolated-test.doula-agro.invalid" in content
+              if not fake:
+                  raise SystemExit("Endpoint fictif absent de l'APK TEST")
+              print("PASS: paquet web TEST, endpoint fictif présent, URL officielle absente des JS")
+          PY
+          sha256sum "$APK"
+      - name: Enable KVM for Android Emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Isolated non-authenticated smoke
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          profile: pixel_6
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+          disable-animations: true
+          script: bash .github/scripts/run-maestro-isolated-smoke.sh
+      - name: Report exact test coverage
+        if: always()
+        run: |
+          if [ -f maestro-isolated-status.txt ]; then
+            cat maestro-isolated-status.txt >> "$GITHUB_STEP_SUMMARY"
+          else
+            printf '%s\n' 'Smoke 00 NON EXÉCUTÉ ou interruption avant rapport.' 'Flux 01 NON QUALIFIÉ.' 'Flux 02 Auth NON QUALIFIÉ.' >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+      - name: Upload sanitized status only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: maestro-isolated-smoke-status
+          path: maestro-isolated-status.txt
+          if-no-files-found: ignore
+          retention-days: 7
