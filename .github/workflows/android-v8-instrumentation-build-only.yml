@@ -72,7 +72,7 @@ jobs:
                          tools:replace="android:allowBackup,android:usesCleartextTraffic" />
           </manifest>
           XML
-          ./gradlew assembleDebug assembleDebugAndroidTest -PisolatedTestBuild --no-daemon
+          ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest -PisolatedTestBuild --no-daemon
           rm -f -- "$overlay"
           trap - EXIT
           test "$main_sha" = "$(sha256sum app/src/main/AndroidManifest.xml | cut -d' ' -f1)"
