@@ -1,0 +1,62 @@
+name: Android TEST V8 — inventaire SDK local (sans exécution)
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  sdk-inventory-only:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Observe KVM before existing rule
+        shell: bash
+        run: |
+          set -euo pipefail
+          if test -r /dev/kvm; then echo 'KVM_BEFORE_READ=true'; else echo 'KVM_BEFORE_READ=false'; fi
+          if test -w /dev/kvm; then echo 'KVM_BEFORE_WRITE=true'; else echo 'KVM_BEFORE_WRITE=false'; fi
+      - name: Repeat only the reviewed ephemeral KVM rule
+        shell: bash
+        run: |
+          set -euo pipefail
+          if (echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo -n tee /etc/udev/rules.d/99-kvm4all.rules &&
+              sudo -n udevadm control --reload-rules &&
+              sudo -n udevadm trigger --name-match=kvm) >/dev/null 2>&1; then
+            echo 'KVM_RULE_APPLIED=true'
+          else
+            echo 'KVM_RULE_APPLIED=false'
+          fi
+      - name: Closed booleans only (no SDK execution or download)
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          emit() {
+            local name="$1"; shift
+            if test "$@"; then printf '%s=true\n' "$name"; else printf '%s=false\n' "$name"; fi
+          }
+          sdk="${ANDROID_HOME-}"
+          canonical=/usr/local/lib/android/sdk
+          # Never probe an unrecognised root or print an environment value.
+          # This is an inventory, not licensing or SDK integrity verification.
+          emit HOST_ANDROID_HOME_SET -n "$sdk"
+          emit HOST_ANDROID_HOME_DOCUMENTED "$sdk" = "$canonical"
+          emit HOST_ANDROID_SDK_ROOT_DOCUMENTED "${ANDROID_SDK_ROOT-}" = "$canonical"
+          emit KVM_AFTER_READ -r /dev/kvm
+          emit KVM_AFTER_WRITE -w /dev/kvm
+          if test "$sdk" != "$canonical"; then
+            for flag in SDK_EMULATOR_X SDK_ADB_X SDK_AVDMANAGER_X SDK_SDKMANAGER_X SDK_API34_GOOGLE_APIS_IMG SDK_API34_GOOGLE_APIS_METADATA SDK_ANDROID_LICENSE_PRESENT SDK_PREVIEW_LICENSE_PRESENT; do
+              printf '%s=false\n' "$flag"
+            done
+          else
+            emit SDK_EMULATOR_X -x "$sdk/emulator/emulator"
+            emit SDK_ADB_X -x "$sdk/platform-tools/adb"
+            emit SDK_AVDMANAGER_X -x "$sdk/cmdline-tools/latest/bin/avdmanager"
+            emit SDK_SDKMANAGER_X -x "$sdk/cmdline-tools/latest/bin/sdkmanager"
+            emit SDK_API34_GOOGLE_APIS_IMG -f "$sdk/system-images/android-34/google_apis/x86_64/system.img"
+            emit SDK_API34_GOOGLE_APIS_METADATA -f "$sdk/system-images/android-34/google_apis/x86_64/package.xml"
+            emit SDK_ANDROID_LICENSE_PRESENT -s "$sdk/licenses/android-sdk-license"
+            emit SDK_PREVIEW_LICENSE_PRESENT -s "$sdk/licenses/android-sdk-preview-license"
+          fi
+          printf '%s\n' 'NATIVE_EXECUTED=false' 'SDK_INSTALL_ATTEMPTED=false' 'LICENSE_ACCEPTANCE_ATTEMPTED=false'
