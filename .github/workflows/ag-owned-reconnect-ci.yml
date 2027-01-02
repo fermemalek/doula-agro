@@ -1,0 +1,53 @@
+name: FICTIVE owned reconnect PG+IDB reviewed proof only
+on:
+  pull_request:
+    types: [opened]
+    branches: [ag-owned-reconnect-ci-base-v1-20270102]
+    paths:
+      - 'tests/ag-owned-reconnect-ci/**'
+      - '.github/workflows/ag-owned-reconnect-ci.yml'
+permissions:
+  contents: read
+concurrency:
+  group: ag-owned-reconnect-ci-v1-single-reviewed
+  cancel-in-progress: false
+jobs:
+  fixture:
+    if: github.event.pull_request.base.sha == 'a78720749e4a32e4528c0940f61f117fefee8670' && github.event.pull_request.head.ref == 'ag-owned-reconnect-ci-head-v1-20270102' && github.event.pull_request.head.repo.full_name == github.repository && github.run_attempt == 1 && github.event.repository.visibility == 'public'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout reviewed fixture head (read only)
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Exact base and fixture-only paths; no app changes
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=a78720749e4a32e4528c0940f61f117fefee8670
+          test "$(git rev-parse HEAD^)" = "$base"
+          while IFS= read -r file; do
+            case "$file" in tests/ag-owned-reconnect-ci/*|.github/workflows/ag-owned-reconnect-ci.yml) ;; *) echo 'HOLD unexpected candidate path'; exit 1;; esac
+          done < <(git diff --name-only "$base" HEAD)
+          (cd tests/ag-owned-reconnect-ci && sha256sum -c SHA256SUMS_CI)
+          node --version
+          npm --version
+      - name: Acquire repository locked Playwright (no scripts)
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Acquire isolated pg 8.16.3 driver from pinned fixture lock (no scripts)
+        run: npm ci --prefix tests/ag-owned-reconnect-ci/fixture-driver --ignore-scripts --no-audit --no-fund
+      - name: Official Chromium from repository locked Playwright (no OS packages)
+        run: ./node_modules/.bin/playwright install chromium
+      - name: Official PG17.12 and actual browser synthetic proof (single reviewed run)
+        shell: bash
+        env:
+          AG_OWNED_RECONNECT_APPROVED_ONCE: '1'
+        run: |
+          set -euo pipefail
+          export AG_PLAYWRIGHT_ROOT="$PWD"
+          export AG_CHROMIUM_EXECUTABLE="$(node -e 'process.stdout.write(require("playwright").chromium.executablePath())')"
+          test -x "$AG_CHROMIUM_EXECUTABLE"
+          sh tests/ag-owned-reconnect-ci/official-build-and-run-review.sh
