@@ -6,6 +6,7 @@ import { useNavigate } from "@/lib/router-compat";
 import { RoleSwitcher } from "@/components/RoleSwitcher";
 import { useRecommendations, useRecommendationActions, type Recommendation } from "@/lib/cloud/recommendations";
 import { useRole } from "@/lib/role";
+import { ownRecommendations } from "@/lib/recommendation-visibility";
 import { getUserAvatar, getUserInitials } from "@/lib/avatars";
 import { RecommendationForm } from "@/components/ingenieur/RecommendationForm";
 import { RecommendationDetailDialog } from "@/components/RecommendationDetailDialog";
@@ -45,9 +46,7 @@ export function IngenieurHome() {
   }, [localIrr, localFert, localPulv, localPhy]);
 
   const mine = useMemo(() => {
-    const base = recos.some((r) => r.created_by === userId)
-      ? recos.filter((r) => r.created_by === userId)
-      : recos;
+    const base = ownRecommendations(recos, userId);
     return [...base].sort((a, b) => {
       const ca = String(a.created_at || "");
       const cb = String(b.created_at || "");
