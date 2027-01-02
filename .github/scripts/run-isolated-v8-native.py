@@ -22,6 +22,14 @@ class Hold(Exception): pass
 def require(ok):
     if not ok: raise Hold()
 def status(key,ok): print(key+'='+('true' if ok else 'false'),flush=True)
+def radio_check(key, action, report=True):
+    """Record only a closed boolean; preserve the exact exception/short circuit."""
+    try:
+        action()
+    except Exception:
+        if report:status(key,False)
+        raise
+    if report:status(key,True)
 def call(*args, timeout=45, check=True, stdin=None):
     # Raw output is captured only in process memory and never printed.
     p=subprocess.run([str(a) for a in args],input=stdin,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=timeout)
@@ -201,17 +209,17 @@ def main():
         network_guard(host_net)
         status('FRESH_API34_EMULATOR',True)
         stage='device_network'
-        call(adb,'-s',SERIAL,'shell','cmd','connectivity','airplane-mode','enable')
-        call(adb,'-s',SERIAL,'shell','svc','wifi','disable')
-        call(adb,'-s',SERIAL,'shell','svc','data','disable')
-        def offline():
+        radio_check('DEVICE_CMD_AIRPLANE_ENABLE',lambda:call(adb,'-s',SERIAL,'shell','cmd','connectivity','airplane-mode','enable'))
+        radio_check('DEVICE_CMD_WIFI_DISABLE',lambda:call(adb,'-s',SERIAL,'shell','svc','wifi','disable'))
+        radio_check('DEVICE_CMD_DATA_DISABLE',lambda:call(adb,'-s',SERIAL,'shell','svc','data','disable'))
+        def offline(report=False):
             network_guard(host_net)
-            require(d('shell','settings','get','global','airplane_mode_on')=='1')
-            require(d('shell','settings','get','global','wifi_on')=='0')
-            require(d('shell','settings','get','global','mobile_data')=='0')
+            radio_check('DEVICE_SETTING_AIRPLANE_ON',lambda:require(d('shell','settings','get','global','airplane_mode_on')=='1'),report)
+            radio_check('DEVICE_SETTING_WIFI_OFF',lambda:require(d('shell','settings','get','global','wifi_on')=='0'),report)
+            radio_check('DEVICE_SETTING_MOBILE_DATA_OFF',lambda:require(d('shell','settings','get','global','mobile_data')=='0'),report)
         deadline=time.monotonic()+20
         while True:
-            try:offline();break
+            try:offline(report=True);break
             except Hold:
                 if time.monotonic()>=deadline: raise
                 time.sleep(1)
