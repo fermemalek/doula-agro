@@ -1,3 +1,4 @@
+import { Capacitor } from "@capacitor/core";
 import { supabase } from "@/integrations/supabase/client";
 import {
   offlineDB,
@@ -332,9 +333,12 @@ export function startSyncEngine(): void {
   });
 
   // Register service worker for Background Sync (web/PWA)
-  if ("serviceWorker" in navigator) {
+  if (import.meta.env.PROD && !Capacitor.isNativePlatform() && "serviceWorker" in navigator) {
+    // Resolve from this app, not the origin root (GitHub Pages /doula-agro/).
+    // Native APK already embeds its static shell.
+    const swUrl = new URL("sw.js", document.baseURI);
     navigator.serviceWorker
-      .register("/sw.js")
+      .register(swUrl.href, { scope: new URL("./", swUrl).href, updateViaCache: "none" })
       .then(async (reg) => {
         try {
           // Periodic Background Sync (Chrome only)
