@@ -6,6 +6,7 @@ import { render, screen, waitFor, cleanup, act, fireEvent } from "@testing-libra
 import { HashRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 const mock = vi.hoisted(() => ({connected:true, calls:[] as {method:string;url:string;authorization:string|null}[], uid:"fixture-user", parcel:"P1 serveur fictif", delayedAuth:null as null|Promise<Response>}));
+vi.mock("@/lib/offline/vault-mode",async importOriginal=>{const real=await importOriginal<typeof import("@/lib/offline/vault-mode")>();return {...real,probeVaultFixtureReachability:async()=>mock.connected};});
 vi.mock("@/integrations/supabase/client",async () => {
   const { createClient } = await import("@supabase/supabase-js");
   const url = "https://offline-fixture.invalid";

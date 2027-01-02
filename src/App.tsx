@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
-import { isVaultTestEnabled } from "@/lib/offline/vault-mode";
-import { clearConsultationCopy } from "@/lib/offline/consultation-copy";
+import { isVaultTestEnabled, probeVaultFixtureReachability } from "@/lib/offline/vault-mode";
+import { currentEnrollmentMarker, clearSameEnrollment, lockConsultationCopy } from "@/lib/offline/consultation-copy";
+import { createVaultReconnectGuard } from "@/lib/offline/vault-reconnect";
 import OfflineConsultation, { OfflineEnrollment } from "@/components/offline/OfflineConsultation";
 import { useNetworkStatus } from "@/lib/offline/network";
 import { Routes, Route, Navigate, useLocation, Link } from "react-router-dom";
@@ -73,7 +74,13 @@ function OrdinaryApp() {
 /** Explicit synthetic fixture mode never mounts real business routes. */
 function VaultTestApp(){
  const online=useNetworkStatus()==='online';const [offlineView,setOfflineView]=useState(!online);
- useEffect(()=>{const purge=()=>clearConsultationCopy();window.addEventListener('online',purge);if(navigator.onLine)purge();return()=>window.removeEventListener('online',purge);},[]);
+ useEffect(()=>{
+  const guard=createVaultReconnectGuard({lock:lockConsultationCopy,marker:currentEnrollmentMarker,purge:clearSameEnrollment,probe:probeVaultFixtureReachability});
+  const onlineSignal=()=>{void guard.possibleOnline();};const offlineSignal=()=>guard.offline();
+  window.addEventListener('online',onlineSignal);window.addEventListener('offline',offlineSignal);window.addEventListener('pagehide',offlineSignal);
+  if(navigator.onLine)onlineSignal();else offlineSignal();
+  return()=>{window.removeEventListener('online',onlineSignal);window.removeEventListener('offline',offlineSignal);window.removeEventListener('pagehide',offlineSignal);guard.dispose();};
+ },[]);
  useEffect(()=>{if(!online)setOfflineView(true);},[online]);
  if(!online||offlineView)return <OfflineConsultation onReturn={()=>setOfflineView(false)} />;
  return <main lang="fr" dir="ltr" className="p-5"><h1>Doula Agro</h1><p>Mode TEST coffre, données fictives uniquement. Aucun écran métier ni opération en attente envoyée.</p><button type="button" onClick={()=>setOfflineView(true)}>Consultation hors connexion</button><OfflineEnrollment /></main>;

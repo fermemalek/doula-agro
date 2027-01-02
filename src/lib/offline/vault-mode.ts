@@ -15,3 +15,16 @@ export function vaultReadOnlyFetch(url:string,key:string,underlying:typeof fetch
   return underlying(new Request(request,{redirect:'error',credentials:'omit',cache:'no-store'}));
  };
 }
+/** Fixture reachability only, no account lookup result used, no bearer or credentials.
+ * Any HTTP response, including denial, proves endpoint reachable. Network errors
+ * and aborted probes do not. The exact synthetic endpoint is the only target. */
+export async function probeVaultFixtureReachability(signal:AbortSignal,underlying:typeof fetch=fetch){
+ try{
+  const url=import.meta.env.VITE_SUPABASE_URL||'',key=import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY||'';
+  if(!isVaultTestEnabled())return false;
+  requireVaultFixture(url,key);
+  const guarded=vaultReadOnlyFetch(url,key,underlying);
+  const response=await guarded(url+'/auth/v1/user',{method:'GET',headers:{apikey:key},signal,redirect:'error',credentials:'omit',cache:'no-store'});
+  return response.status>=100&&response.status<=599;
+ }catch{return false;}
+}

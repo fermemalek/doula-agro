@@ -237,7 +237,7 @@ export function RoleProvider({ children }: { children: ReactNode }) {
 
     const { data: sub } = supabase.auth.onAuthStateChange((event, s) => {
       if (isVaultTestEnabled()) {
-        if (event === "SIGNED_OUT") { if (navigator.onLine) clearConsultationCopy(); else lockConsultationCopy(); }
+        if (event === "SIGNED_OUT") lockConsultationCopy();
         else if (s) void clearCopyForDifferentUser(s.user.id);
       }
       if ((event === "SIGNED_IN" || event === "INITIAL_SESSION" || event === "TOKEN_REFRESHED") && s && typeof window !== "undefined") {

@@ -73,3 +73,6 @@ export function readConsultationCopy(authKey:string,offline:boolean,s?:StorageAc
 }
 /** Cross-tab account changes purge an enrolled copy without decrypting its data. */
 export async function invalidateForCurrentAccount(authKey:string,s?:StorageAccess){try{const storage=safeStorage(s);if(!storage)return;const raw=storage.getItem(OFFLINE_COPY_KEY),r=record(storage),identity=currentIdentity(storage,authKey),role=storage.getItem("doula-active-role");if(r&&r.namespace===authKey&&((identity&&!await selectorMatchesUid(r.selector,authKey,identity.uid))||(role&&!await selectorMatchesRole(r.selector,authKey,role)))&&storage.getItem(OFFLINE_COPY_KEY)===raw)clearConsultationCopy(storage);}catch{lockConsultationCopy();}}
+/** Opaque ciphertext equality only, never decrypts, then conditionally invalidates. */
+export function currentEnrollmentMarker(s?:StorageAccess){try{const storage=safeStorage(s);return storage&&record(storage)?storage.getItem(OFFLINE_COPY_KEY):null;}catch{return null;}}
+export function clearSameEnrollment(marker:string,s?:StorageAccess){const storage=safeStorage(s);if(storage&&currentEnrollmentMarker(storage)===marker)return clearConsultationCopy(storage);return false;}
