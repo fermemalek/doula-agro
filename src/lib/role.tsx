@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useState, type ReactNode } from "
 import type { Session } from "@supabase/supabase-js";
 import { supabase, IS_ISOLATED_TEST_MODE } from "@/integrations/supabase/client";
 import { saveConfig } from "@/lib/config-store";
+import { clearConsultationCopy, clearCopyForDifferentUser } from "@/lib/offline/consultation-copy";
 
 const ISOLATED_SESSION_KEY = "doula_isolated_test_session_v1";
 
@@ -234,6 +235,8 @@ export function RoleProvider({ children }: { children: ReactNode }) {
     }
 
     const { data: sub } = supabase.auth.onAuthStateChange((event, s) => {
+      if (event === "SIGNED_OUT") clearConsultationCopy();
+      else if (s) clearCopyForDifferentUser(s.user.id);
       if ((event === "SIGNED_IN" || event === "INITIAL_SESSION" || event === "TOKEN_REFRESHED") && s && typeof window !== "undefined") {
         sessionStorage.setItem("doula-session-active", "1");
       }
@@ -266,6 +269,7 @@ export function RoleProvider({ children }: { children: ReactNode }) {
       .getSession()
       .then(({ data }) => {
         if (data.session) {
+          clearCopyForDifferentUser(data.session.user.id);
           if (typeof window !== "undefined") {
             sessionStorage.setItem("doula-session-active", "1");
           }
@@ -346,6 +350,7 @@ export function RoleProvider({ children }: { children: ReactNode }) {
   };
 
   const signOut = async () => {
+    clearConsultationCopy();
     if (typeof window !== "undefined") {
       sessionStorage.removeItem("doula-session-active");
       sessionStorage.removeItem(ISOLATED_SESSION_KEY);

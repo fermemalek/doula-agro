@@ -1,5 +1,8 @@
-import { useEffect } from "react";
-import { Routes, Route, Navigate, useLocation } from "react-router-dom";
+import { useEffect, useState } from "react";
+import { useRole } from "@/lib/role";
+import { useNetworkStatus } from "@/lib/offline/network";
+import OfflineConsultation, { useWarmConsultationCopy } from "@/components/offline/OfflineConsultation";
+import { Routes, Route, Navigate, Link, useLocation } from "react-router-dom";
 import TabsLayout from "@/pages/TabsLayout";
 import Home from "@/pages/Home";
 import Parcelles from "@/pages/Parcelles";
@@ -33,10 +36,20 @@ function ScrollToTop() {
 }
 
 export default function App() {
+  const online = useNetworkStatus() === "online";
+  const { session } = useRole();
+  const { pathname } = useLocation();
+  // Do not resume operational routes solely because the network indicator flips.
+  const [offlineView, setOfflineView] = useState(!online);
+  useEffect(() => { if (!online) setOfflineView(true); }, [online]);
+  const consultation = !online || offlineView || pathname === "/hors-connexion";
+  useWarmConsultationCopy(session, online && !consultation);
+  if (consultation) return <OfflineConsultation onReturn={() => setOfflineView(false)} />;
   return (
     <>
       <ScrollToTop />
       <NativeNotificationsBridge />
+      <div className="px-2 py-1 text-right text-xs"><Link className="underline" to="/hors-connexion">Consultation hors connexion</Link></div>
       <Routes>
       <Route path="/login" element={<Login />} />
       <Route path="/configuration" element={<Configuration />} />

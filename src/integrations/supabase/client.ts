@@ -63,6 +63,18 @@ export function createTemporaryAuthClient() {
   });
 }
 
+// Same persisted key as this SDK version; used only to corroborate the local copy.
+export function offlineAuthStorageKey(): string {
+  return "sb-" + new URL(resolveSupabaseCredentials().url).hostname.split(".")[0] + "-auth-token";
+}
+
+// Read-only token-pinned client, no persisted auth and no synthetic test identity.
+export function createOfflineCopyReader(token: string) {
+  if (IS_ISOLATED_TEST_MODE) return null;
+  const { url, key } = resolveSupabaseCredentials();
+  return createClient<Database>(url, key, { accessToken: async () => token });
+}
+
 function createSupabaseClient() {
   const { url: SUPABASE_URL, key: SUPABASE_PUBLISHABLE_KEY } = resolveSupabaseCredentials();
   if (IS_ISOLATED_TEST_MODE) {
