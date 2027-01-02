@@ -24,6 +24,7 @@ import {
 } from "lucide-react";
 import { useRecommendations, useRecommendationActions, type Recommendation } from "@/lib/cloud/recommendations";
 import { useRole } from "@/lib/role";
+import { ownRecommendations } from "@/lib/recommendation-visibility";
 import { useDisplayRole } from "@/lib/display-role";
 import { useProfilesMap } from "@/lib/cloud/alerts";
 import { RecommendationForm } from "@/components/ingenieur/RecommendationForm";
@@ -669,7 +670,7 @@ function RecommandationsPageContent() {
   // Ingénieur ne voit que ses propres recos ; admin voit tout
   const list = useMemo(() => {
     if (displayRole === "ingenieur") {
-      return recos.filter((r) => r.created_by === userId);
+      return ownRecommendations(recos, userId);
     }
     return recos;
   }, [recos, displayRole, userId]);

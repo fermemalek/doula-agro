@@ -575,3 +575,69 @@ test.describe("2. Parcours E2E complets (vrais clics utilisateur dans Chromium)"
     expect(pageErrors).toEqual([]);
   });
 });
+
+// Regression from the legacy engineer dashboard: same personal scope as the list.
+function scopeFixture(i: number, author: string, status = "envoyee") {
+  return {
+    id: `00000000-0000-0000-0001-${String(i).padStart(12, "0")}`,
+    farm_id: "FICTIVE-FARM", created_by: author, kind: "fertilisation", status,
+    title: `FICTIVE-SCOPE-${i}`, comment: null, parcel_ids: [],
+    payload: { method: "irrigation", date: "2026-04-19" }, photo_urls: [],
+    reviewed_by: null, reviewed_at: null, transferred_record_id: null,
+    created_at: "2026-04-19T08:00:00.000Z", updated_at: "2026-04-19T08:00:00.000Z",
+  };
+}
+
+test.describe("Périmètre personnel des recommandations (lecture seule)", () => {
+  test("67 fiches étrangères : administrateur, aperçu ingénieur vide, retour administrateur", async ({ page }) => {
+    const { state, pageErrors } = await setupMockSessionAndBackend(page, { lang: "fr", role: "admin" });
+    state.recos = Array.from({ length: 67 }, (_, i) => scopeFixture(i, "00000000-0000-0000-0000-000000000101", i === 66 ? "acceptee" : "envoyee"));
+    const before = JSON.stringify(state.recos);
+    const mutations: string[] = [];
+    page.on("request", (r) => { if (r.url().startsWith(MOCK_SUPABASE_ORIGIN + "/rest/v1/recommendations") && r.method() !== "GET") mutations.push(r.method()); });
+    await gotoMain(page, "recommandations");
+    await expect(page.getByText("66 en attente · 67 au total", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Retour", exact: true }).click();
+    await page.getByRole("button", { name: "Admin", exact: true }).click();
+    await page.getByRole("dialog").getByRole("button", { name: /Ingénieur Agronome/ }).click();
+    await expect(page.getByRole("heading", { name: "Espace ingénieur" })).toBeVisible();
+    await expect(page.getByRole("button", { name: /^0\s*En attente$/ })).toBeVisible();
+    for (const label of ["Acceptées", "Programmées", "Partielles", "Exécutées", "Rejetées"]) {
+      await expect(page.getByRole("button", { name: new RegExp(`^0\\s*${label}$`) })).toBeVisible();
+    }
+    await expect(page.getByText(/FICTIVE-SCOPE-/)).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /Dupliquer cette ordonnance/ })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /Remettre toutes les recommandations/ })).toHaveCount(0);
+    await page.getByRole("button", { name: /^0\s*En attente$/ }).click();
+    await expect(page.getByText("0 en attente · 0 au total", { exact: true })).toBeVisible();
+    await expect(page.getByText(/FICTIVE-SCOPE-/)).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /Réinitialiser applications|Supprimer tout/i })).toHaveCount(0);
+    await page.getByRole("button", { name: "Retour", exact: true }).click();
+    await page.getByRole("button", { name: "Ingénieur", exact: true }).click();
+    await page.getByRole("dialog").getByRole("button", { name: /Administrateur/ }).click();
+    await gotoMain(page, "recommandations");
+    await expect(page.getByText("66 en attente · 67 au total", { exact: true })).toBeVisible();
+    expect(JSON.stringify(state.recos)).toBe(before);
+    expect(mutations).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
+
+  test("ingénieur : une fiche personnelle et une autre exclue en arabe", async ({ page }) => {
+    const { state, pageErrors } = await setupMockSessionAndBackend(page, { lang: "ar", role: "ingenieur" });
+    state.recos = [scopeFixture(71, MOCK_USER_ID), scopeFixture(72, "00000000-0000-0000-0000-000000000101")];
+    const before = JSON.stringify(state.recos);
+    const mutations: string[] = [];
+    page.on("request", (r) => { if (r.url().startsWith(MOCK_SUPABASE_ORIGIN + "/rest/v1/recommendations") && r.method() !== "GET") mutations.push(r.method()); });
+    await gotoMain(page, "");
+    await expect(page.getByText("FICTIVE-SCOPE-71", { exact: true })).toBeVisible();
+    await expect(page.getByText("FICTIVE-SCOPE-72", { exact: true })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /^1\s*قيد الانتظار$/ })).toBeVisible();
+    await page.getByRole("button", { name: /^1\s*قيد الانتظار$/ }).click();
+    await expect(page.getByText("1 قيد الانتظار · 1 إجمالاً", { exact: true })).toBeVisible();
+    await expect(page.getByText("FICTIVE-SCOPE-71", { exact: true })).toBeVisible();
+    await expect(page.getByText("FICTIVE-SCOPE-72", { exact: true })).toHaveCount(0);
+    expect(JSON.stringify(state.recos)).toBe(before);
+    expect(mutations).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
+});
