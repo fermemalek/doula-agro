@@ -611,6 +611,9 @@ test.describe("Périmètre personnel des recommandations (lecture seule)", () =>
     await page.getByRole("button", { name: /^0\s*En attente$/ }).click();
     await expect(page.getByText("0 en attente · 0 au total", { exact: true })).toBeVisible();
     await expect(page.getByText(/FICTIVE-SCOPE-/)).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /Importer Excel|استيراد Excel/ })).toHaveCount(0);
+    await expect(page.getByText(/L’ancien import automatique des archives est suspendu/)).toBeVisible();
+    await expect(page.getByRole("button", { name: "Nouvelle", exact: true })).toBeVisible();
     await expect(page.getByRole("button", { name: /Réinitialiser applications|Supprimer tout/i })).toHaveCount(0);
     await page.getByRole("button", { name: "Retour", exact: true }).click();
     await page.getByRole("button", { name: "Ingénieur", exact: true }).click();
@@ -640,4 +643,33 @@ test.describe("Périmètre personnel des recommandations (lecture seule)", () =>
     expect(mutations).toEqual([]);
     expect(pageErrors).toEqual([]);
   });
+});
+
+
+test.describe("Ancien lot historique : absence de réimportation automatique", () => {
+  for (const [role, lang] of [["admin", "fr"], ["ingenieur", "ar"], ["executant", "fr"]] as const) {
+    test(`Liste fictive vide — ${role} ${lang}`, async ({ page }) => {
+      const { state, pageErrors } = await setupMockSessionAndBackend(page, { role, lang });
+      const mutations: string[] = [];
+      page.on("request", (r) => { if (r.url().startsWith(MOCK_SUPABASE_ORIGIN + "/rest/v1/recommendations") && r.method() !== "GET") mutations.push(r.method()); });
+      await gotoMain(page, "recommandations");
+      await expect(page.getByText(lang === "ar" ? "0 قيد الانتظار · 0 إجمالاً" : "0 en attente · 0 au total", { exact: true })).toBeVisible();
+      await expect(page.getByRole("button", { name: /Importer Excel|استيراد Excel/ })).toHaveCount(0);
+      if (role !== "executant") {
+        await expect(page.getByText(lang === "ar" ? /تم إيقاف الاستيراد التلقائي للأرشيف/ : /L’ancien import automatique des archives est suspendu/)).toBeVisible();
+      }
+      if (role === "ingenieur") {
+        await page.getByRole("button", { name: "جديدة", exact: true }).click();
+        const form = page.getByRole("dialog").first();
+        await expect(form).toBeVisible();
+        await form.getByRole("button", { name: /إلغاء وإغلاق/i }).click();
+        await expect(form).toBeHidden();
+      } else {
+        await expect(page.getByRole("button", { name: "Nouvelle", exact: true })).toHaveCount(0);
+      }
+      expect(state.recos).toEqual([]);
+      expect(mutations).toEqual([]);
+      expect(pageErrors).toEqual([]);
+    });
+  }
 });

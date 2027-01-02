@@ -29,7 +29,6 @@ import { useDisplayRole } from "@/lib/display-role";
 import { useProfilesMap } from "@/lib/cloud/alerts";
 import { RecommendationForm } from "@/components/ingenieur/RecommendationForm";
 import { RecommendationDetailDialog } from "@/components/RecommendationDetailDialog";
-import seededRecos from "@/data/seeded_recommendations.json";
 import { toast } from "sonner";
 import { useAllModuleRecords, useModuleActions, removeModuleRecordsByRecoId, removeAllRecoLinkedModuleRecords, fetchCloudModules } from "@/lib/modules-store";
 import { useQueryClient } from "@tanstack/react-query";
@@ -251,11 +250,10 @@ function RecommandationsPageContent() {
   const [detail, setDetail] = useState<Recommendation | null>(null);
   const [editingReco, setEditingReco] = useState<Recommendation | null>(null);
   const [isDuplicate, setIsDuplicate] = useState(false);
-  const { create, update, remove, accept } = useRecommendationActions();
+  const { update, remove, accept } = useRecommendationActions();
   const { addPurchase } = useSupplierActions();
   const { add: addModuleRecord } = useModuleActions();
   const { setStatus: setParcelStatus } = useParcelActions();
-  const [seeding, setSeeding] = useState(false);
   const [deletingAll, setDeletingAll] = useState(false);
   const [resettingHistory, setResettingHistory] = useState(false);
   const [deleteAllDialogOpen, setDeleteAllDialogOpen] = useState(false);
@@ -637,36 +635,6 @@ function RecommandationsPageContent() {
     }
   }
 
-  async function handleSeed() {
-    if (seeding) return;
-    setSeeding(true);
-    try {
-      toast.info(`Importation des ${seededRecos.length} programmes en cours...`);
-      for (const reco of seededRecos) {
-        const progDate = reco.payload?.program?.date;
-        const timePart = new Date().toTimeString().split(" ")[0];
-        const createdAtIso = progDate
-          ? new Date(`${progDate}T${timePart}`).toISOString()
-          : new Date().toISOString();
-
-        await create.mutateAsync({
-          kind: reco.kind as any,
-          title: reco.title,
-          comment: reco.comment,
-          parcel_ids: reco.parcel_ids,
-          payload: reco.payload as any,
-          photo_urls: reco.photo_urls,
-          created_at: createdAtIso,
-        });
-      }
-      toast.success(`Les ${seededRecos.length} programmes ont été importés avec succès !`);
-    } catch (e) {
-      toast.error(e instanceof Error ? e.message : "Erreur lors de l'importation");
-    } finally {
-      setSeeding(false);
-    }
-  }
-
   // Ingénieur ne voit que ses propres recos ; admin voit tout
   const list = useMemo(() => {
     if (displayRole === "ingenieur") {
@@ -869,15 +837,11 @@ function RecommandationsPageContent() {
           {(displayRole === "ingenieur" || displayRole === "admin") && (
             <>
               {list.length === 0 && (
-                <button
-                  onClick={handleSeed}
-                  disabled={seeding}
-                  className="inline-flex h-9 sm:h-10 items-center gap-1 rounded-xl bg-primary/10 hover:bg-primary/20 px-3 text-xs sm:text-sm font-bold text-primary active:scale-95 transition-all"
-                >
-                  {seeding
-                    ? isAr ? "جارٍ الاستيراد..." : "Importation..."
-                    : isAr ? "استيراد Excel" : "Importer Excel"}
-                </button>
+                <p className="w-full text-xs text-muted-foreground">
+                  {isAr
+                    ? "تم إيقاف الاستيراد التلقائي للأرشيف لتجنّب التكرار."
+                    : "L’ancien import automatique des archives est suspendu pour éviter les doublons."}
+                </p>
               )}
               {displayRole === "admin" && list.length > 0 && (
                 <>
