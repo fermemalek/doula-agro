@@ -26,7 +26,7 @@ const invalid = { code:"invalid_credentials", status:400, message:"Invalid login
 function submit() {
   fireEvent.change(screen.getByLabelText("Nom d'utilisateur ou Email"), { target: { value:"qa@example.invalid" } });
   fireEvent.change(screen.getByLabelText("Mot de passe", { exact:true }), { target: { value:"test-password" } });
-  fireEvent.click(screen.getByRole("button",{name:"Se connecter",exact:true}));
+  fireEvent.click(screen.getByRole("button",{name:"Se connecter"}));
 }
 function noMutation() {
   expect(mocks.signUp).not.toHaveBeenCalled();
