@@ -2,6 +2,8 @@ import { createContext, useContext, useEffect, useState, type ReactNode } from "
 import type { Session } from "@supabase/supabase-js";
 import { supabase, IS_ISOLATED_TEST_MODE } from "@/integrations/supabase/client";
 import { saveConfig } from "@/lib/config-store";
+import { isVaultTestEnabled } from "@/lib/offline/vault-mode";
+import { clearConsultationCopy, clearCopyForDifferentUser, lockConsultationCopy } from "@/lib/offline/consultation-copy";
 
 const ISOLATED_SESSION_KEY = "doula_isolated_test_session_v1";
 
@@ -234,6 +236,10 @@ export function RoleProvider({ children }: { children: ReactNode }) {
     }
 
     const { data: sub } = supabase.auth.onAuthStateChange((event, s) => {
+      if (isVaultTestEnabled()) {
+        if (event === "SIGNED_OUT") lockConsultationCopy();
+        else if (s) void clearCopyForDifferentUser(s.user.id);
+      }
       if ((event === "SIGNED_IN" || event === "INITIAL_SESSION" || event === "TOKEN_REFRESHED") && s && typeof window !== "undefined") {
         sessionStorage.setItem("doula-session-active", "1");
       }
@@ -266,6 +272,7 @@ export function RoleProvider({ children }: { children: ReactNode }) {
       .getSession()
       .then(({ data }) => {
         if (data.session) {
+          if (isVaultTestEnabled()) void clearCopyForDifferentUser(data.session.user.id);
           if (typeof window !== "undefined") {
             sessionStorage.setItem("doula-session-active", "1");
           }
@@ -340,12 +347,14 @@ export function RoleProvider({ children }: { children: ReactNode }) {
   const switchRole = (newRole: Role) => {
     // Sécurité : seul un vrai compte Administrateur peut prévisualiser un autre rôle
     if (!canSwitchRole) return;
+    if (isVaultTestEnabled() && newRole !== role) clearConsultationCopy();
     setRole(newRole);
     writeCachedRole(session?.user?.id, newRole);
     // RoleSwitcher est un basculement temporaire de session : ne jamais écraser user_roles dans Supabase
   };
 
   const signOut = async () => {
+    if (isVaultTestEnabled()) clearConsultationCopy();
     if (typeof window !== "undefined") {
       sessionStorage.removeItem("doula-session-active");
       sessionStorage.removeItem(ISOLATED_SESSION_KEY);

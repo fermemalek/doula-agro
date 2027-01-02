@@ -1,43 +1,65 @@
-/* Service Worker minimal pour Background Sync.
- * Quand le réseau revient (même app/onglet fermé sous Chrome Android),
- * on poste un message au client (s'il existe) ou on tente d'ouvrir une fenêtre cliente
- * qui exécutera l'upload via la couche IndexedDB.
- *
- * NB: La synchro réelle s'exécute dans la page (la couche IndexedDB + supabase-js
- * a besoin du contexte de la page pour les sessions auth). Le SW sert de
- * déclencheur pour ouvrir/réveiller un client.
+/* Static application shell only.
+ * The build injects an exact, content-addressed allowlist; no API/data
+ * response is added to Cache Storage. The worker is not used by the APK.
  */
-self.addEventListener("install", (event) => {
-  self.skipWaiting();
+const manifest = self.__DOULA_SHELL__;
+const scope = new URL(self.registration.scope);
+const cachePrefix = "doula-shell:" + scope.href + ":";
+const cacheName = manifest ? cachePrefix + manifest.version : "";
+const indexUrl = new URL("index.html", scope).href;
+const staticUrls = new Set((manifest?.paths ?? []).map(path => new URL(path, scope).href));
+
+self.addEventListener("install", event => {
+  event.waitUntil((async () => {
+    if (!manifest?.version || !staticUrls.has(indexUrl)) throw new Error("Offline shell manifest missing");
+    const cache = await caches.open(cacheName);
+    // addAll writes atomically. Failure leaves the preceding active worker intact.
+    // Fetch verifies each response against the build's SHA-256 before adding
+    // any of them, so a CDN/deployment skew cannot poison this build's cache.
+    await cache.addAll(manifest.paths.map(path => {
+      const integrity = manifest.integrity?.[path];
+      if (!integrity?.startsWith("sha256-")) throw new Error("Offline shell integrity missing");
+      return new Request(new URL(path, scope), {
+        method: "GET", cache: "reload", credentials: "omit", redirect: "error", integrity,
+      });
+    }));
+    // Do not skipWaiting: live tabs may still use an older hashed bundle.
+  })());
+});
+self.addEventListener("activate", event => {
+  event.waitUntil((async () => {
+    const keys = await caches.keys();
+    await Promise.all(keys.filter(key => key.startsWith(cachePrefix) && key !== cacheName)
+      .map(key => caches.delete(key)));
+    await self.clients.claim();
+  })());
 });
 
-self.addEventListener("activate", (event) => {
-  event.waitUntil(self.clients.claim());
-});
-
-async function notifyClients() {
-  const clientsList = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
-  for (const c of clientsList) {
-    c.postMessage({ type: "ff-offline-sync" });
-  }
-  if (clientsList.length === 0) {
-    // Best-effort: try to open the app so its sync engine runs.
-    try {
-      await self.clients.openWindow("/");
-    } catch {}
-  }
+async function navigation(request) {
+  // This is a public static shell, not an auth response. Keep each active
+  // worker on its own build until its successor has atomically installed.
+  const saved = await (await caches.open(cacheName)).match(indexUrl);
+  if (saved) return saved;
+  // If browser storage was evicted, a fresh online visit can recover normally.
+  return fetch(request);
 }
 
-// Web Background Sync (one-shot, fires when network returns)
-self.addEventListener("sync", (event) => {
-  if (event.tag === "ff-offline-sync") {
-    event.waitUntil(notifyClients());
+self.addEventListener("fetch", event => {
+  const request = event.request;
+  if (request.method !== "GET") return;
+  const url = new URL(request.url);
+  if (url.origin !== scope.origin || !url.pathname.startsWith(scope.pathname)) return;
+  if (request.mode === "navigate" &&
+      (url.pathname === scope.pathname || url.pathname === new URL(indexUrl).pathname)) {
+    event.respondWith(navigation(request));
+    return;
+  }
+  // Exact immutable build allowlist; unknown URLs, query params, APIs, uploads,
+  // signed URLs and external resources remain on their usual network path.
+  if (staticUrls.has(url.href) && url.href !== indexUrl) {
+    event.respondWith((async () =>
+      (await (await caches.open(cacheName)).match(url.href)) ?? fetch(request))());
   }
 });
 
-// Periodic Background Sync (Chrome Android, 15min+ intervals)
-self.addEventListener("periodicsync", (event) => {
-  if (event.tag === "ff-offline-sync") {
-    event.waitUntil(notifyClients());
-  }
-});
+// No background sync wake-ups: legacy ownerless journal remains untouched.
