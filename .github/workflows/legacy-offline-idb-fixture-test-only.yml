@@ -1,0 +1,32 @@
+name: Validation TEST — journal local IndexedDB synthétique
+on:
+  pull_request:
+    branches: [test/legacy-idb-owner-base-20270102]
+    paths:
+      - 'tests/legacy-offline-idb-fixture/**'
+      - '.github/workflows/legacy-offline-idb-fixture-test-only.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  isolated-idb-test:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.sha == 'a5560e9cc72ccdfa8b5d8f39457850c65d147f03' && github.base_ref == 'test/legacy-idb-owner-base-20270102' && github.head_ref == 'test/legacy-idb-owner-journal-20270102'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Checkout exact PR head
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install lockfile dependencies
+        run: npm ci --ignore-scripts
+      - name: Install official Playwright Chromium
+        run: npx --no-install playwright install chromium --with-deps
+      - name: Execute twelve native IndexedDB synthetic cases
+        run: node tests/legacy-offline-idb-fixture/run-playwright.mjs
