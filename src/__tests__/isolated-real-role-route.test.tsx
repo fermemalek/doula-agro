@@ -30,3 +30,49 @@ describe('Real isolated role route and heading, synthetic I/O',()=>{
  it.each([['admin_test','Administrateur Test (Fictif — FR)','admin'],['executant_test','Exécutant Test (Fictif — FR)','executant']])('actual alternate role %s reached independently',async(key,label,role)=>{mount();fireEvent.click(await screen.findByRole('button',{name:(accessibleName)=>accessibleName===label}));await waitFor(()=>expect(screen.getByTestId('role-probe').textContent).toBe(`session|${role}|ready`));expect(location.hash).toBe('#/');expect(sessionStorage.getItem('doula_isolated_test_session_v1')).toBe(key);expect(document.documentElement.lang).toBe('fr');expect(screen.queryByRole('heading',{name:(accessibleName)=>accessibleName==='فضاء المهندس'})).toBeNull();expect(screen.queryByText("Une erreur est survenue lors de l'affichage")).toBeNull();expect(fake.auth).toEqual([]);expect(fake.writes).toEqual([]);});
  it('unauthenticated direct home redirects to login and cannot reach engineer heading',async()=>{location.hash='#/';mount();await screen.findByRole('button',{name:(accessibleName)=>accessibleName==='Ingénieur Test (Zeinab fictive — AR)'});expect(location.hash).toBe('#/login');expect(screen.queryByRole('heading',{name:(accessibleName)=>accessibleName==='فضاء المهندس'})).toBeNull();expect(fake.auth).toEqual([]);expect(fake.writes).toEqual([]);});
 });
+
+// Append inside or after existing describe in src/__tests__/isolated-real-role-route.test.tsx.
+// Existing real App, HashRouter, RoleProvider, mock DML recorder and cleanup are reused.
+describe("Phases phénologiques sur fiche réelle (I/O fictive)", () => {
+  it.each([
+    ["OLIVIER P1", 7, 1, false],
+    ["OLIVIER P2", 7, 2, false],
+    ["OLIVIER P3", 7, 1, false],
+    ["OLIVIER P4", 7, 2, false],
+    ["NABLARA", 8, 1, true],
+    ["REDIX® 25", 8, 1, true],
+    ["POMMIER 1", 8, 3, true],
+    ["POMMIER 2", 8, 3, true],
+    ["P9", 0, 0, false],
+    ["CASUARINA BRISE VENT", 0, 0, false],
+  ])("ouvre Parcelles / %s en admin", async (parcelName, phases, groups, deciduous) => {
+    mount();
+    fireEvent.click(await screen.findByRole("button", { name: "Administrateur Test (Fictif — FR)" }));
+    await waitFor(() => expect(screen.getByTestId("role-probe").textContent).toBe("session|admin|ready"));
+    location.hash = "#/parcelles";
+    await screen.findByRole("heading", {name:"Parcelles"});
+    fireEvent.click(await screen.findByRole("link", {name: new RegExp("^" + parcelName)}));
+    const region = await screen.findByRole("region", {name: "Phases phénologiques"});
+    expect(region.querySelectorAll("[data-phase-code]").length).toBe(Number(phases) * Number(groups));
+    expect(region.querySelectorAll('[data-phase-code="chute_feuilles"]').length).toBe(deciduous ? groups : 0);
+    expect(fake.writes).toEqual([]);
+    expect(fake.auth).toEqual([]);
+    if (parcelName === "OLIVIER P1" || parcelName === "OLIVIER P3") expect(region.textContent).not.toContain("Ferkani");
+    if (parcelName === "POMMIER 1" || parcelName === "POMMIER 2") {
+      expect(region.textContent).toContain("Gala One®");
+      expect(region.textContent).toContain("Golden Delicious");
+      expect(region.textContent).toContain("Granny Smith");
+    }
+  });
+  it("ingénieur AR : référence arabe et aucun DML", async () => {
+    mount();
+    fireEvent.click(await screen.findByRole("button", { name: "Ingénieur Test (Zeinab fictive — AR)" }));
+    await waitFor(() => expect(screen.getByTestId("role-probe").textContent).toBe("session|ingenieur|ready"));
+    location.hash = "#/parcelle/pommier1";
+    const region = await screen.findByRole("region", {name: "المراحل الفينولوجية"});
+    expect(region.querySelectorAll('[data-phase-code="chute_feuilles"]').length).toBe(3);
+    expect(region.textContent).toContain("تساقط الأوراق");
+    expect(fake.writes).toEqual([]);
+    expect(fake.auth).toEqual([]);
+  });
+});
