@@ -673,3 +673,82 @@ test.describe("Ancien lot historique : absence de réimportation automatique", (
     });
   }
 });
+
+// Regression: complete reference stages are visible in the actual parcel Infos route.
+// Fictitious backend only; neither the metadata nor any REST record is edited.
+test.describe("Phases phénologiques de la fiche parcelle", () => {
+  test("Admin FR : cycles olive, nectarine, pomme et réserve, sans écriture", async ({ page }) => {
+    const { state, pageErrors } = await setupMockSessionAndBackend(page, { lang: "fr", role: "admin" });
+    const mutations: string[] = [];
+    page.on("request", r => {
+      if (r.url().startsWith(MOCK_SUPABASE_ORIGIN + "/rest/v1/") && ["POST", "PATCH", "PUT", "DELETE"].includes(r.method())) mutations.push(r.method() + " " + new URL(r.url()).pathname);
+    });
+    // Fresh autonomous route: do not rely on TabsLayout having mounted before.
+    await gotoMain(page, "parcelle/p1");
+    await expect(page.locator("html")).toHaveAttribute("dir", "ltr");
+    await expect(page.locator("html")).toHaveAttribute("lang", "fr");
+    await page.getByRole("link", {name:"Retour",exact:true}).click();
+    await expect(page).toHaveURL(/#\/$/);
+    await expect(page.locator("html")).toHaveAttribute("dir", "ltr");
+    await expect(page.locator("html")).toHaveAttribute("lang", "fr");
+    await gotoMain(page, "parcelles");
+    await page.getByRole("link", {name: /^OLIVIER P2/}).click();
+    await expect(page.getByRole("heading", {name: "Parcelle : OLIVIER P2"})).toBeVisible();
+    const region = page.getByRole("region", {name: "Phases phénologiques"});
+    await expect(region.locator("[data-phase-code]")).toHaveCount(14);
+    await expect(region.locator('[data-phase-code="chute_feuilles"]')).toHaveCount(0);
+    await expect(region.getByRole("heading", {name: /Ferkani/})).toBeVisible();
+    await expect(page.getByRole("button", {name: "Modifier", exact: true})).toBeVisible();
+    await expect(region.getByText(/Aucun calendrier réel n'est déduit/)).toBeVisible();
+    for(const [id, count, drop] of [["p1",7,0],["p3",7,0],["p4",14,0],["nablara",8,1],["redix25",8,1],["pommier1",24,3],["pommier2",24,3],["p9",0,0],["brisevent",0,0]] as const){
+      await gotoMain(page, "parcelle/" + id);
+      await expect(region).toBeVisible();
+      await expect(region.locator("[data-phase-code]")).toHaveCount(count);
+      await expect(region.locator('[data-phase-code="chute_feuilles"]')).toHaveCount(drop);
+    }
+    expect(state.recos).toEqual([]);
+    expect(state.moduleRecords).toEqual([]);
+    expect(mutations).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
+  test("Ingénieur AR : cycles en arabe et pas de modification parcelle", async ({ page }) => {
+    const { state, pageErrors } = await setupMockSessionAndBackend(page, {lang:"ar",role:"ingenieur"});
+    const mutations: string[] = [];
+    page.on("request", r => {
+      if (r.url().startsWith(MOCK_SUPABASE_ORIGIN + "/rest/v1/") && ["POST","PATCH","PUT","DELETE"].includes(r.method())) mutations.push(r.method()+" "+new URL(r.url()).pathname);
+    });
+    await gotoMain(page,"parcelle/pommier2");
+    const region=page.getByRole("region",{name:"المراحل الفينولوجية"});
+    await expect(region).toBeVisible();
+    await expect(region.locator("[data-phase-code]")).toHaveCount(24);
+    await expect(region.getByText("تساقط الأوراق",{exact:true})).toHaveCount(3);
+    await expect(page.getByRole("button",{name:"Modifier",exact:true})).toHaveCount(0);
+    await expect(page.locator("html")).toHaveAttribute("dir","rtl");
+    await expect(page.locator("html")).toHaveAttribute("lang","ar");
+    await page.getByRole("link",{name:"Retour",exact:true}).click();
+    await expect(page).toHaveURL(/#\/$/);
+    await expect(page.locator("html")).toHaveAttribute("dir","rtl");
+    await expect(page.locator("html")).toHaveAttribute("lang","ar");
+    expect(state.recos).toEqual([]);
+    expect(state.moduleRecords).toEqual([]);
+    expect(mutations).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
+  test("Exécutant : fiche terrain existante, sans élargissement de droits", async ({ page }) => {
+    const {state,pageErrors}=await setupMockSessionAndBackend(page,{lang:"fr",role:"executant"});
+    const mutations: string[] = [];
+    page.on("request", r => {
+      if(r.url().startsWith(MOCK_SUPABASE_ORIGIN + "/rest/v1/") && ["POST","PATCH","PUT","DELETE"].includes(r.method())) mutations.push(r.method()+" "+new URL(r.url()).pathname);
+    });
+    await gotoMain(page,"parcelle/p2");
+    await expect(page.getByRole("heading",{name:"OLIVIER P2",exact:true})).toBeVisible();
+    await expect(page.locator("html")).toHaveAttribute("dir","ltr");
+    await expect(page.locator("html")).toHaveAttribute("lang","fr");
+    await expect(page.getByRole("region",{name:"Phases phénologiques"})).toHaveCount(0);
+    await expect(page.getByRole("button",{name:"Modifier",exact:true})).toHaveCount(0);
+    expect(state.recos).toEqual([]);
+    expect(state.moduleRecords).toEqual([]);
+    expect(mutations).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
+});
