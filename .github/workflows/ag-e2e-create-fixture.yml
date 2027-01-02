@@ -1,0 +1,45 @@
+name: FICTIVE create E2E reviewed proof only
+on:
+  pull_request:
+    types: [opened]
+    branches: [ag-e2e-fixture-base-20270102]
+    paths:
+      - 'tests/ag-e2e-create-fixture/**'
+      - '.github/workflows/ag-e2e-create-fixture.yml'
+permissions:
+  contents: read
+concurrency:
+  group: ag-e2e-create-fixture-single-reviewed
+  cancel-in-progress: false
+jobs:
+  fixture:
+    if: github.event.pull_request.base.sha == 'a5560e9cc72ccdfa8b5d8f39457850c65d147f03' && github.event.pull_request.head.ref == 'ag-e2e-fixture-head-20270102' && github.event.pull_request.head.repo.full_name == github.repository && github.run_attempt == 1 && github.event.repository.visibility == 'public'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout exact reviewed head (read only)
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify fixture-only changes and manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=a5560e9cc72ccdfa8b5d8f39457850c65d147f03
+          test "$(git rev-parse HEAD^)" = "$base"
+          while IFS= read -r file; do
+            case "$file" in tests/ag-e2e-create-fixture/*|.github/workflows/ag-e2e-create-fixture.yml) ;; *) echo 'HOLD unexpected candidate path'; exit 1;; esac
+          done < <(git diff --name-only "$base" HEAD)
+          (cd tests/ag-e2e-create-fixture && sha256sum -c SHA256SUMS)
+          node --version
+          npm --version
+      - name: Acquire already locked Playwright only through existing lockfile
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Official Chromium (no OS package installation)
+        run: ./node_modules/.bin/playwright install chromium
+      - name: Official PostgreSQL 17.12 source and isolated proof (single run)
+        env:
+          AG_E2E_APPROVED_ONCE: '1'
+        run: sh tests/ag-e2e-create-fixture/official-build-and-run.sh
