@@ -1,0 +1,34 @@
+name: Validation TEST — création locale IndexedDB synthétique
+on:
+  pull_request:
+    branches: [test/idb-create-base-20270102]
+    paths:
+      - 'tests/idb-create-fixture/**'
+      - '.github/workflows/idb-create-fixture-test-only.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  isolated-idb-test:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.sha == 'a5560e9cc72ccdfa8b5d8f39457850c65d147f03' && github.base_ref == 'test/idb-create-base-20270102' && github.head_ref == 'test/idb-create-v2-20270102'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Checkout exact PR head
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install lockfile dependencies
+        run: npm ci --ignore-scripts
+      - name: Install official Playwright Chromium
+        run: npx --no-install playwright install chromium --with-deps
+      - name: Execute seven native IndexedDB creation cases
+        env:
+          AG_IDB_CREATE_REVIEWED_ONCE: '1'
+        run: node tests/idb-create-fixture/run-playwright.mjs
