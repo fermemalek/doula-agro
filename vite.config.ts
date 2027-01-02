@@ -1,4 +1,5 @@
-import { defineConfig } from "vite";
+import { defineConfig, type Plugin } from "vite";
+import { createHash } from "node:crypto";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import tsconfigPaths from "vite-tsconfig-paths";
@@ -28,6 +29,47 @@ function resolveGitHash(): string {
 const appGitHash = resolveGitHash();
 const appBuildDate = new Date().toISOString();
 
+/**
+ * Build-time static shell list: only emitted assets and explicit public UI
+ * files. Do not discover/copy runtime responses or farm record endpoints.
+ */
+function offlineShellPlugin(): Plugin {
+  return {
+    name: "doula-offline-shell",
+    apply: "build",
+    writeBundle(options, bundle) {
+      const dir = path.resolve(__dirname, options.dir ?? "dist");
+      const workerPath = path.join(dir, "sw.js");
+      // Android uses embedded dist. An earlier APK may still have registered
+      // /sw.js; replace that legacy worker with an inert pass-through worker.
+      if (process.env.npm_lifecycle_event === "build:mobile") {
+        fs.writeFileSync(workerPath, `self.addEventListener("install", e => e.waitUntil(self.skipWaiting()));\nself.addEventListener("activate", e => e.waitUntil(self.clients.claim()));\n`);
+        return;
+      }
+      const worker = fs.readFileSync(workerPath, "utf8");
+      const paths = [...new Set([
+        "index.html",
+        "manifest.webmanifest",
+        "favicon.ico",
+        "apple-touch-icon.png",
+        "pwa-192x192.png",
+        "pwa-512x512.png",
+        "logo.png",
+        ...Object.keys(bundle).filter(name => name.startsWith("assets/") && !name.endsWith(".map")),
+      ])].sort();
+      const hash = createHash("sha256").update(worker);
+      const integrity: Record<string, string> = {};
+      for (const file of paths) {
+        const bytes = fs.readFileSync(path.join(dir, file));
+        integrity[file] = "sha256-" + createHash("sha256").update(bytes).digest("base64");
+        hash.update(file).update("\0").update(bytes).update("\0");
+      }
+      fs.writeFileSync(workerPath,
+        `self.__DOULA_SHELL__ = ${JSON.stringify({ version: hash.digest("hex"), paths, integrity })};\n${worker}`);
+    },
+  };
+}
+
 export default defineConfig(({ mode }) => ({
   base: "./",
   define: {
@@ -48,6 +90,7 @@ export default defineConfig(({ mode }) => ({
     react(),
     tailwindcss(),
     tsconfigPaths(),
+    offlineShellPlugin(),
     mode === "development" && componentTagger(),
   ].filter(Boolean),
   resolve: {
