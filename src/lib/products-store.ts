@@ -135,10 +135,9 @@ async function fetchCloudProducts() {
         }
         listeners.forEach((l) => l());
       }
-    } else if (!error && !data) {
-      // Si la base cloud n'a pas encore le catalogue, on y pousse notre catalogue courant
-      void dualWriteProducts(currentProducts);
     }
+    // Une réponse vide ne prouve ni l'absence globale de catalogue ni une intention d'écriture.
+    // Conserver le catalogue local et ne synchroniser qu'à la suite d'une action explicite.
   } catch (err) {
     console.debug("[products-store] cloud fetch skipped", err);
   }
