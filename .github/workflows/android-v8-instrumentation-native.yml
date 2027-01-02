@@ -1,0 +1,160 @@
+name: Android TEST V8 — diagnostic natif ingénieur isolé API34
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  isolated-v8-native:
+    name: Recette native ciblée ingénieur TEST (API 34)
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: true
+      - name: Install dependencies
+        run: npm ci
+      - name: Build web assets (strict sandbox)
+        env:
+          VITE_ISOLATED_TEST_MODE: "true"
+          VITE_SUPABASE_URL: "https://isolated-test.doula-agro.invalid"
+          VITE_SUPABASE_PUBLISHABLE_KEY: "FICTIVE_NOT_A_REAL_KEY"
+        run: |
+          set -euo pipefail
+          test "$VITE_ISOLATED_TEST_MODE" = true
+          test "$VITE_SUPABASE_URL" = "https://isolated-test.doula-agro.invalid"
+          test "$VITE_SUPABASE_PUBLISHABLE_KEY" = "FICTIVE_NOT_A_REAL_KEY"
+          npm run build:mobile
+          test -f dist/index.html
+          grep -RaqF "https://isolated-test.doula-agro.invalid" dist/assets
+          if grep -RaqF "https://krmvdahejfczrziobesi.supabase.co" dist/assets; then
+            echo "Refus : URL officielle présente dans le bundle TEST."
+            exit 1
+          fi
+      - name: Sync Capacitor Android project
+        run: npx cap sync android
+      - name: Build isolated app and instrumentation APKs only
+        working-directory: android
+        run: |
+          set -euo pipefail
+          sed -i 's/\r$//' gradlew
+          chmod +x gradlew
+          # A CI-only debug overlay; never alter the tracked main manifest.
+          overlay=app/src/debug/AndroidManifest.xml
+          test ! -L app/src/debug
+          if [ -e "$overlay" ] || [ -L "$overlay" ]; then
+            echo "Refus : overlay debug préexistant."
+            exit 1
+          fi
+          main_sha=$(sha256sum app/src/main/AndroidManifest.xml | cut -d' ' -f1)
+          mkdir -p app/src/debug
+          trap 'rm -f -- "$overlay"' EXIT
+          cat > "$overlay" <<'XML'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android"
+                    xmlns:tools="http://schemas.android.com/tools">
+            <uses-permission android:name="android.permission.INTERNET" tools:node="remove" />
+            <uses-permission-sdk-23 android:name="android.permission.INTERNET" tools:node="remove" />
+            <application android:allowBackup="false"
+                         android:usesCleartextTraffic="false"
+                         tools:replace="android:allowBackup,android:usesCleartextTraffic" />
+          </manifest>
+          XML
+          ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest -PisolatedTestBuild --no-daemon
+          rm -f -- "$overlay"
+          trap - EXIT
+          test "$main_sha" = "$(sha256sum app/src/main/AndroidManifest.xml | cut -d' ' -f1)"
+          test ! -e "$overlay"
+      - name: Verify exact isolated app/test APK pair (no install)
+        run: |
+          set -euo pipefail
+          python3 -I .github/scripts/verify-isolated-v8-pair.py > v8-isolated-build-status.txt
+      - name: Enable KVM for Android Emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules >/dev/null
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Require approved local SDK API34 image (no license auto-accept)
+        run: |
+          set -euo pipefail
+          test -x "$ANDROID_HOME/emulator/emulator"
+          test -x "$ANDROID_HOME/platform-tools/adb"
+          test -x "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager"
+          test -r /dev/kvm && test -w /dev/kvm
+          # Exact image only. The CLI may install this package solely if its existing
+          # licenses permit it; never pipe yes, never accept a new license.
+          if [ ! -f "$ANDROID_HOME/system-images/android-34/google_apis/x86_64/system.img" ]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install 'system-images;android-34;google_apis;x86_64' </dev/null >/dev/null 2>&1
+          fi
+          test -f "$ANDROID_HOME/system-images/android-34/google_apis/x86_64/system.img"
+      - name: Run exactly one TEST method in new network namespace
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$(id -u)" -ne 0
+          test -x /usr/bin/unshare
+          test -x /usr/bin/setpriv
+          test -x /usr/sbin/ip
+          test -x /usr/bin/python3
+          test -x "$JAVA_HOME/bin/java"
+          work="$(mktemp -d "$RUNNER_TEMP/doulaagro-v8.XXXXXXXX")"
+          trap 'rm -rf -- "$work"' EXIT
+          mkdir "$work/home" "$work/avd" "$work/android"
+          host_net="$(readlink /proc/self/ns/net)"
+          root="$(realpath "$GITHUB_WORKSPACE")"
+          test "$(pwd -P)" = "$root"
+          # No networking fallback. New namespace has loopback only; no veth, bridge,
+          # default route or host adb. Drop UID/GID and set no_new_privs before any SDK tools.
+          # Do not inherit runner credentials, proxy variables, adb socket or serial.
+          sudo /usr/bin/unshare --net --fork --kill-child=SIGKILL -- /usr/bin/bash -c '
+            set -euo pipefail
+            /usr/sbin/ip link set lo up
+            exec /usr/bin/setpriv --reuid "$1" --regid "$2" --init-groups --no-new-privs \
+              /usr/bin/env -i HOME="$3/home" ANDROID_AVD_HOME="$3/avd" ANDROID_USER_HOME="$3/android" \
+                ANDROID_HOME="$4" ANDROID_SDK_ROOT="$4" JAVA_HOME="$5" PATH="$5/bin:/usr/bin:/bin" \
+                LC_ALL=C.UTF-8 /usr/bin/python3 -I "$6/.github/scripts/run-isolated-v8-native.py" "$6" "$4" "$7"
+          ' bash "$(id -u)" "$(id -g)" "$work" "$ANDROID_HOME" "$JAVA_HOME" "$root" "$host_net" \
+            > v8-native-status.txt 2>/dev/null
+      - name: Remove only ephemeral build APKs (no retention)
+        if: always()
+        run: |
+          set -euo pipefail
+          rm -f -- android/app/build/outputs/apk/debug/doula-agro-debug.apk
+          test_path=android/app/build/outputs/apk/androidTest/debug
+          if [ -d "$test_path" ]; then
+            test ! -L "$test_path"
+            find "$test_path" -maxdepth 1 -type f -name '*.apk' -delete
+          fi
+      - name: Report sanitized native diagnostic only
+        if: always()
+        run: |
+          if [ -f v8-isolated-build-status.txt ]; then
+            cat v8-isolated-build-status.txt >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ ! -s v8-native-status.txt ]; then
+            printf '%s\n' 'NATIVE_HOLD_STAGE=not_executed' 'NATIVE_TEST_PASS=false' > v8-native-status.txt
+          fi
+          cat v8-native-status.txt >> "$GITHUB_STEP_SUMMARY"
+          printf '%s\n' 'Ingénieur TEST uniquement; aucun compte réel ni transaction métier; administrateur/exécutant et OPPO NON QUALIFIÉS par ce lancement.' >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload sanitized native diagnostic only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: v8-native-isolated-status
+          path: v8-native-status.txt
+          if-no-files-found: error
+          retention-days: 7
