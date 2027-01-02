@@ -31,6 +31,7 @@ import { PlanParcelleModule } from "@/components/modules/PlanParcelleModule";
 import { AnomaliesModule } from "@/components/modules/AnomaliesModule";
 import { ParcelExecutantView } from "@/components/executant/ParcelExecutantView";
 import { useDisplayRole } from "@/lib/display-role";
+import { useConfig } from "@/lib/config-store";
 import { TailleModule } from "@/components/modules/TailleModule";
 import { AmendementModule } from "@/components/modules/AmendementModule";
 import { PrevisionModule } from "@/components/modules/PrevisionModule";
@@ -63,6 +64,12 @@ function ParcellePage() {
   const { updateInfo, setStatus } = useParcelActions();
   const { isAdmin, isIngenieur, session, loading } = useRole();
   const displayRole = useDisplayRole();
+  // Parcelle is an autonomous route, outside TabsLayout. Apply the same locale contract.
+  const isAr = useConfig().lang === "ar";
+  useEffect(() => {
+    document.documentElement.dir = isAr ? "rtl" : "ltr";
+    document.documentElement.lang = isAr ? "ar" : "fr";
+  }, [isAr]);
   const navigate = useNavigate();
   const [editMode, setEditMode] = useState(false);
   const canEdit = isAdmin || isIngenieur;

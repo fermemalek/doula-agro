@@ -683,6 +683,14 @@ test.describe("Phases phénologiques de la fiche parcelle", () => {
     page.on("request", r => {
       if (r.url().startsWith(MOCK_SUPABASE_ORIGIN + "/rest/v1/") && ["POST", "PATCH", "PUT", "DELETE"].includes(r.method())) mutations.push(r.method() + " " + new URL(r.url()).pathname);
     });
+    // Fresh autonomous route: do not rely on TabsLayout having mounted before.
+    await gotoMain(page, "parcelle/p1");
+    await expect(page.locator("html")).toHaveAttribute("dir", "ltr");
+    await expect(page.locator("html")).toHaveAttribute("lang", "fr");
+    await page.getByRole("link", {name:"Retour",exact:true}).click();
+    await expect(page).toHaveURL(/#\/$/);
+    await expect(page.locator("html")).toHaveAttribute("dir", "ltr");
+    await expect(page.locator("html")).toHaveAttribute("lang", "fr");
     await gotoMain(page, "parcelles");
     await page.getByRole("link", {name: /^OLIVIER P2/}).click();
     await expect(page.getByRole("heading", {name: "Parcelle : OLIVIER P2"})).toBeVisible();
@@ -716,6 +724,11 @@ test.describe("Phases phénologiques de la fiche parcelle", () => {
     await expect(region.getByText("تساقط الأوراق",{exact:true})).toHaveCount(3);
     await expect(page.getByRole("button",{name:"Modifier",exact:true})).toHaveCount(0);
     await expect(page.locator("html")).toHaveAttribute("dir","rtl");
+    await expect(page.locator("html")).toHaveAttribute("lang","ar");
+    await page.getByRole("link",{name:"Retour",exact:true}).click();
+    await expect(page).toHaveURL(/#\/$/);
+    await expect(page.locator("html")).toHaveAttribute("dir","rtl");
+    await expect(page.locator("html")).toHaveAttribute("lang","ar");
     expect(state.recos).toEqual([]);
     expect(state.moduleRecords).toEqual([]);
     expect(mutations).toEqual([]);
@@ -729,6 +742,8 @@ test.describe("Phases phénologiques de la fiche parcelle", () => {
     });
     await gotoMain(page,"parcelle/p2");
     await expect(page.getByRole("heading",{name:"OLIVIER P2",exact:true})).toBeVisible();
+    await expect(page.locator("html")).toHaveAttribute("dir","ltr");
+    await expect(page.locator("html")).toHaveAttribute("lang","fr");
     await expect(page.getByRole("region",{name:"Phases phénologiques"})).toHaveCount(0);
     await expect(page.getByRole("button",{name:"Modifier",exact:true})).toHaveCount(0);
     expect(state.recos).toEqual([]);
