@@ -2,7 +2,7 @@ import { test, expect } from "@playwright/test";
 
 const backend = "https://ag-webfix.invalid";
 const authKey = "sb-ag-webfix-auth-token";
-const copyKey = "doula-offline-consultation-v1";
+const copyKey = "doula-offline-encrypted-v2";
 const uid = "00000000-0000-0000-0000-000000000099";
 const fixtureName = "P1 - copie TEST explicite";
 
@@ -10,17 +10,17 @@ const fixtureName = "P1 - copie TEST explicite";
 // plus enabled app-shell SW. All external origins except the intercepted fixture
 // are blocked; no real account, credential, data or server is contacted.
 test.use({ serviceWorkers:"allow" });
-test("online authenticated copy, actual offline reload, expiry and account separation", async ({page, context}) => {
+test("explicit encrypted enrollment, actual 8h offline reload, expiry and account separation", async ({page, context}) => {
   const origin = new URL(test.info().project.use.baseURL!).origin;
   const now = new Date("2026-04-19T10:00:00+01:00");
   const expiry = Math.floor(now.getTime()/1000)+3600;
-  const calls:{url:string;method:string}[]=[];
+  const calls:{url:string;method:string;authorization:string|null}[]=[];
   await page.clock.setFixedTime(now);
   await context.route("**/*", async route => {
     const request=route.request(), url=new URL(request.url()), method=request.method();
     if (url.origin===origin) return route.continue();
     if (url.origin!==backend) return route.abort();
-    calls.push({url:request.url(),method});
+    calls.push({url:request.url(),method,authorization:request.headers()["authorization"]??null});
     const headers={"access-control-allow-origin":"*","access-control-allow-methods":"GET,OPTIONS","access-control-allow-headers":"*"};
     if(method==="OPTIONS") return route.fulfill({status:204,headers});
     if(method!=="GET") return route.fulfill({status:403,headers,body:"{}"});
@@ -41,48 +41,57 @@ test("online authenticated copy, actual offline reload, expiry and account separ
     localStorage.setItem("doula-last-uid",uid);
   },{authKey,uid,expiry});
   await page.goto("/#/login");
-  await expect.poll(()=>page.evaluate(k=>localStorage.getItem(k),copyKey)).toContain(fixtureName);
-  expect(calls.some(c=>c.url.includes("/auth/v1/user"))).toBe(true);
-  expect(calls.some(c=>c.url.includes("/rest/v1/user_roles")&&c.url.includes("user_id=eq."))).toBe(true);
-  expect(calls.some(c=>c.url.includes("/rest/v1/parcels")&&c.url.includes("farm_id=eq."))).toBe(true);
-  await page.evaluate(async()=>{await navigator.serviceWorker.ready;});
-  await expect.poll(()=>page.evaluate(()=>!!navigator.serviceWorker.controller)).toBe(true);
-  const before = calls.length;
-  await context.setOffline(true);
-  await page.goto("/#/parcelle/pommier1");
-  await page.reload();
-  await expect(page.getByRole("heading",{name:"Doula Agro — hors connexion"})).toBeVisible();
-  await expect(page.getByText(fixtureName)).toBeVisible();
-  await expect(page.getByRole("region",{name:"Phases phénologiques"})).toHaveCount(0);
-  // A valid (non-expired) copy must be removed, not just hidden, on account switch.
+  const phrase='separate synthetic passphrase';
   const original=await page.evaluate(k=>localStorage.getItem(k)!,authKey);
-  await page.evaluate(k=>{
-    const session=JSON.parse(localStorage.getItem(k)!);
-    session.user.id="other-account";
-    localStorage.setItem(k,JSON.stringify(session));
-    window.dispatchEvent(new StorageEvent("storage",{key:k}));
-  },authKey);
-  await expect(page.getByText(/Aucune copie locale autorisée/)).toBeVisible();
-  await expect(page.getByText(fixtureName)).toHaveCount(0);
-  await expect.poll(()=>page.evaluate(k=>localStorage.getItem(k),copyKey)).toBeNull();
-  // Restore fixture A and rewarm via real captured HTTP reads, not stale snapshot.
-  await context.setOffline(false);
-  await page.evaluate(({k,value})=>localStorage.setItem(k,value),{k:authKey,value:original});
-  await page.goto("/#/login");
-  await page.reload();
-  await expect.poll(()=>page.evaluate(k=>localStorage.getItem(k),copyKey)).toContain(fixtureName);
-  await context.setOffline(true);
-  await page.reload();
-  await expect(page.getByText(fixtureName)).toBeVisible();
-  await page.clock.setFixedTime(new Date(expiry*1000));
-  await page.evaluate(()=>window.dispatchEvent(new Event("focus")));
-  await expect(page.getByText(/Aucune copie locale autorisée/)).toBeVisible();
-  await expect(page.getByText(fixtureName)).toHaveCount(0);
-  await page.clock.setFixedTime(now);
-  await page.evaluate(()=>window.dispatchEvent(new Event("focus")));
-  await expect(page.getByText(/Aucune copie locale autorisée/)).toBeVisible();
-  await expect.poll(()=>page.evaluate(k=>localStorage.getItem(k),copyKey)).toBeNull();
-  expect(calls.slice(before).filter(c=>c.url.includes("/rest/v1/")&&c.method!=="GET")).toEqual([]);
-  expect(calls.filter(c=>c.url.includes("/rest/v1/")&&!["GET","OPTIONS"].includes(c.method))).toEqual([]);
+  const enroll=async()=>{
+    await expect(page.getByRole('button',{name:'Préparer une copie chiffrée hors connexion'})).toBeVisible();
+    await page.getByRole('button',{name:'Préparer une copie chiffrée hors connexion'}).click();
+    await page.getByLabel('Phrase secrète locale',{exact:true}).fill(phrase);
+    await page.getByLabel('Confirmer la phrase secrète locale').fill(phrase);
+    await page.getByRole('button',{name:'Activer la copie locale chiffrée'}).click();
+    await expect(page.getByText(/Copie chiffrée préparée/)).toBeVisible();
+    const raw=await page.evaluate(k=>localStorage.getItem(k)!,copyKey);
+    expect(raw).not.toContain(fixtureName);expect(raw).not.toContain(phrase);expect(raw).not.toContain('synthetic-signature');expect(raw).not.toContain(uid);expect(raw).not.toContain('executant');
+  };
+  const unlock=async(p=phrase)=>{
+    await page.getByLabel('Phrase secrète locale',{exact:true}).fill(p);
+    await page.getByRole('button',{name:'Déverrouiller la copie locale'}).click();
+  };
+  expect(await page.evaluate(k=>localStorage.getItem(k),copyKey)).toBeNull();await enroll();
+  const bearer='Bearer '+JSON.parse(original).access_token;
+  for(const endpoint of ['/auth/v1/user','/rest/v1/user_roles','/rest/v1/parcels'])expect(calls.some(c=>new URL(c.url).pathname===endpoint&&c.method==='GET'&&c.authorization===bearer)).toBe(true);
+  // Seed nonempty ownerless pending journal/photo directly in only this fake browser DB.
+  const journal=await page.evaluate(async()=>{
+    const db=await new Promise<IDBDatabase>((resolve,reject)=>{const req=indexedDB.open('ff_offline_v1',10);req.onupgradeneeded=()=>{const d=req.result;if(!d.objectStoreNames.contains('outbox'))d.createObjectStore('outbox',{keyPath:'client_id'});if(!d.objectStoreNames.contains('photos_outbox'))d.createObjectStore('photos_outbox',{keyPath:'client_id'});if(!d.objectStoreNames.contains('conflict_log'))d.createObjectStore('conflict_log',{keyPath:'id',autoIncrement:true});};req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);});
+    const task={client_id:'synthetic-task',op:'task.update',table:'tasks',record_id:'fake',payload:{marker:'do not send'},status:'pending',attempts:0,next_retry_at:1,created_at:1,updated_at:1};
+    const photo={client_id:'synthetic-photo',blob:new Blob(['sentinel-BLOB-bytes'],{type:'text/plain'}),filename:'fixture.txt',content_type:'text/plain',bucket:'test',path:'fake',linked_outbox_id:'synthetic-task',status:'pending',attempts:0,next_retry_at:1,created_at:1};
+    await new Promise<void>((resolve,reject)=>{const t=db.transaction(['outbox','photos_outbox'],'readwrite');t.objectStore('outbox').put(task);t.objectStore('photos_outbox').put(photo);t.oncomplete=()=>resolve();t.onerror=()=>reject(t.error);});db.close();return {task,photo:{...photo,blob:'sentinel-BLOB-bytes'}};
+  });
+  expect(calls.some(c=>c.url.includes('/auth/v1/user'))).toBe(true);
+  expect(calls.some(c=>c.url.includes('/rest/v1/user_roles')&&c.url.includes('user_id=eq.'))).toBe(true);
+  expect(calls.some(c=>c.url.includes('/rest/v1/parcels')&&c.url.includes('farm_id=eq.'))).toBe(true);
+  await page.evaluate(async()=>{await navigator.serviceWorker.ready;});await expect.poll(()=>page.evaluate(()=>!!navigator.serviceWorker.controller)).toBe(true);
+  await context.setOffline(true);await page.clock.setFixedTime(new Date(now.getTime()+8*3600000));
+  await page.evaluate(k=>localStorage.removeItem(k),authKey);await page.goto('/#/parcelle/pommier1');await page.reload();
+  await expect(page.getByRole('heading',{name:'Doula Agro — hors connexion'})).toBeVisible();await expect(page.getByText(fixtureName)).toHaveCount(0);
+  await unlock('incorrect synthetic passphrase');await expect(page.getByText(/Phrase secrète incorrecte/)).toBeVisible();
+  await unlock();await expect(page.getByText(fixtureName)).toBeVisible();await expect(page.getByRole('region',{name:'Phases phénologiques'})).toHaveCount(0);
+  await page.reload();await expect(page.getByText(fixtureName)).toHaveCount(0);await unlock();await expect(page.getByText(fixtureName)).toBeVisible();
+  // Browser reconnect must lock, not resume an operational route or replay.
+  // A true second tab changes UID while a valid vault is unlocked in the first.
+  const other=await context.newPage();await other.goto('/#/login');
+  await other.evaluate(({k,value})=>{const s=JSON.parse(value);s.user.id='other-account';localStorage.setItem(k,JSON.stringify(s));},{k:authKey,value:original});
+  await expect(page.getByText(/Aucune copie locale autorisée/)).toBeVisible();await expect.poll(()=>page.evaluate(k=>localStorage.getItem(k),copyKey)).toBeNull();await other.close();
+  await context.setOffline(false);await expect(page.getByText(/Copie verrouillée dès le retour du réseau/)).toBeVisible();await expect(page.getByText(fixtureName)).toHaveCount(0);
+  await context.setOffline(false);await page.clock.setFixedTime(now);await page.evaluate(({k,value})=>{localStorage.setItem(k,value);localStorage.setItem('doula-active-role','executant');},{k:authKey,value:original});await page.goto('/#/login');await page.reload();await enroll();
+  await context.setOffline(true);await page.evaluate(k=>localStorage.removeItem(k),authKey);await page.reload();await unlock();await expect(page.getByText(fixtureName)).toBeVisible();
+  // Changing the role across tabs is independently refused and purges the copy.
+  const roleTab=await context.newPage();await roleTab.goto('/#/login');await roleTab.evaluate(()=>localStorage.setItem('doula-active-role','admin'));
+  await expect.poll(()=>page.evaluate(k=>localStorage.getItem(k),copyKey)).toBeNull();await expect(page.getByText(fixtureName)).toHaveCount(0);await roleTab.close();
+  await context.setOffline(false);await page.clock.setFixedTime(now);await page.evaluate(({k,value})=>{localStorage.setItem(k,value);localStorage.setItem('doula-active-role','executant');},{k:authKey,value:original});await page.reload();await enroll();await context.setOffline(true);await page.evaluate(k=>localStorage.removeItem(k),authKey);await page.reload();await unlock();await expect(page.getByText(fixtureName)).toBeVisible();
+  await page.clock.setFixedTime(new Date(now.getTime()+24*3600000));await expect.poll(()=>page.evaluate(k=>localStorage.getItem(k),copyKey)).toBeNull();await expect(page.getByText(fixtureName)).toHaveCount(0);
+  await page.clock.setFixedTime(now);await page.reload();await expect(page.getByText(/Aucune copie locale autorisée/)).toBeVisible();
+  const after=await page.evaluate(async()=>{const db=await new Promise<IDBDatabase>((res,rej)=>{const r=indexedDB.open('ff_offline_v1',10);r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error);});const get=(name:string,key:string)=>new Promise<any>((res,rej)=>{const r=db.transaction([name]).objectStore(name).get(key);r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error);});const task=await get('outbox','synthetic-task'),photo=await get('photos_outbox','synthetic-photo');db.close();return {task,photo:{...photo,blob:await photo.blob.text()}};});expect(after).toEqual(journal);
+  expect(calls.filter(c=>c.url.includes('/rest/v1/')&& !['GET','OPTIONS'].includes(c.method))).toEqual([]);expect(calls.filter(c=>c.url.includes('/storage/v1/')||c.url.includes('/rest/v1/rpc/'))).toEqual([]);
   await context.setOffline(false);
 });

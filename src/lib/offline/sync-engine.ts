@@ -1,3 +1,4 @@
+import { isVaultTestEnabled } from "./vault-mode";
 import { Capacitor } from "@capacitor/core";
 import { supabase } from "@/integrations/supabase/client";
 import {
@@ -298,6 +299,7 @@ export function scheduleSync(delay = 0): void {
 export const triggerSync = scheduleSync;
 
 export async function runSync(): Promise<void> {
+  if (isVaultTestEnabled()) return;
   if (runningPromise) return runningPromise;
   runningPromise = (async () => {
     try {
@@ -315,6 +317,8 @@ export function startSyncEngine(): void {
   if (started || typeof window === "undefined") return;
   started = true;
 
+  // In the explicit vault TEST mode, do not schedule legacy ownerless replay.
+  if (!isVaultTestEnabled()) {
   subscribeNetwork((s) => {
     if (s === "online") scheduleSync(500);
   });
@@ -332,6 +336,8 @@ export function startSyncEngine(): void {
     if (document.visibilityState === "visible") scheduleSync(200);
   });
 
+  }
+
   // Register service worker for Background Sync (web/PWA)
   if (import.meta.env.PROD && !Capacitor.isNativePlatform() && "serviceWorker" in navigator) {
     // Resolve from this app, not the origin root (GitHub Pages /doula-agro/).
@@ -339,20 +345,6 @@ export function startSyncEngine(): void {
     const swUrl = new URL("sw.js", document.baseURI);
     navigator.serviceWorker
       .register(swUrl.href, { scope: new URL("./", swUrl).href, updateViaCache: "none" })
-      .then(async (reg) => {
-        try {
-          // Periodic Background Sync (Chrome only)
-          // @ts-expect-error: experimental API
-          if (reg.periodicSync) {
-            // @ts-expect-error: experimental API
-            await reg.periodicSync.register("ff-offline-sync", {
-              minInterval: 15 * 60 * 1000,
-            });
-          }
-        } catch {
-          // Non-supporté: silencieux
-        }
-      })
       .catch(() => {
         // SW non supporté: silencieux
       });

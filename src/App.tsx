@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
-import { useRole } from "@/lib/role";
+import { isVaultTestEnabled } from "@/lib/offline/vault-mode";
+import { clearConsultationCopy } from "@/lib/offline/consultation-copy";
+import OfflineConsultation, { OfflineEnrollment } from "@/components/offline/OfflineConsultation";
 import { useNetworkStatus } from "@/lib/offline/network";
-import OfflineConsultation, { useWarmConsultationCopy } from "@/components/offline/OfflineConsultation";
-import { Routes, Route, Navigate, Link, useLocation } from "react-router-dom";
+import { Routes, Route, Navigate, useLocation, Link } from "react-router-dom";
 import TabsLayout from "@/pages/TabsLayout";
 import Home from "@/pages/Home";
 import Parcelles from "@/pages/Parcelles";
@@ -35,21 +36,11 @@ function ScrollToTop() {
   return null;
 }
 
-export default function App() {
-  const online = useNetworkStatus() === "online";
-  const { session } = useRole();
-  const { pathname } = useLocation();
-  // Do not resume operational routes solely because the network indicator flips.
-  const [offlineView, setOfflineView] = useState(!online);
-  useEffect(() => { if (!online) setOfflineView(true); }, [online]);
-  const consultation = !online || offlineView || pathname === "/hors-connexion";
-  useWarmConsultationCopy(session, online && !consultation);
-  if (consultation) return <OfflineConsultation onReturn={() => setOfflineView(false)} />;
+function OrdinaryApp() {
   return (
     <>
       <ScrollToTop />
       <NativeNotificationsBridge />
-      <div className="px-2 py-1 text-right text-xs"><Link className="underline" to="/hors-connexion">Consultation hors connexion</Link></div>
       <Routes>
       <Route path="/login" element={<Login />} />
       <Route path="/configuration" element={<Configuration />} />
@@ -78,3 +69,13 @@ export default function App() {
     </>
   );
 }
+
+/** Explicit synthetic fixture mode never mounts real business routes. */
+function VaultTestApp(){
+ const online=useNetworkStatus()==='online';const [offlineView,setOfflineView]=useState(!online);
+ useEffect(()=>{const purge=()=>clearConsultationCopy();window.addEventListener('online',purge);if(navigator.onLine)purge();return()=>window.removeEventListener('online',purge);},[]);
+ useEffect(()=>{if(!online)setOfflineView(true);},[online]);
+ if(!online||offlineView)return <OfflineConsultation onReturn={()=>setOfflineView(false)} />;
+ return <main lang="fr" dir="ltr" className="p-5"><h1>Doula Agro</h1><p>Mode TEST coffre, données fictives uniquement. Aucun écran métier ni opération en attente envoyée.</p><button type="button" onClick={()=>setOfflineView(true)}>Consultation hors connexion</button><OfflineEnrollment /></main>;
+}
+export default function App(){return isVaultTestEnabled()?<VaultTestApp/>:<OrdinaryApp/>;}

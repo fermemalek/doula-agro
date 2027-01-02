@@ -1,4 +1,4 @@
-/* Static application shell and existing background-sync wake-ups.
+/* Static application shell only.
  * The build injects an exact, content-addressed allowlist; no API/data
  * response is added to Cache Storage. The worker is not used by the APK.
  */
@@ -62,19 +62,4 @@ self.addEventListener("fetch", event => {
   }
 });
 
-async function notifyClients() {
-  const clientsList = (await self.clients.matchAll({ type: "window", includeUncontrolled: false }))
-    .filter(client => {
-      const url = new URL(client.url);
-      return url.origin === scope.origin && url.pathname.startsWith(scope.pathname);
-    });
-  for (const client of clientsList) client.postMessage({ type: "ff-offline-sync" });
-  // No automatic opening of another window: the existing journal remains
-  // pending until a user opens an appropriate app session.
-}
-self.addEventListener("sync", event => {
-  if (event.tag === "ff-offline-sync") event.waitUntil(notifyClients());
-});
-self.addEventListener("periodicsync", event => {
-  if (event.tag === "ff-offline-sync") event.waitUntil(notifyClients());
-});
+// No background sync wake-ups: legacy ownerless journal remains untouched.

@@ -122,18 +122,10 @@ describe("offline web shell static scope", () => {
     expect(await (await w.get(scope, "GET", "navigate"))!.text()).toBe("network");
     expect(w.storage.get(prefix + "new-version")!.size).toBe(0);
   });
-  it("does not open a window or wake another app if no appropriate client exists", async () => {
-    const w = setup({ noAppClient: true });
-    await w.run("sync", { tag: "ff-offline-sync" });
+  it("contains no background replay wake-up listeners", async () => {
+    const w=setup();
+    await expect(w.run("sync", {tag:"ff-offline-sync"})).rejects.toThrow();
     expect(w.appClient.postMessage).not.toHaveBeenCalled();
-    expect(w.otherClient.postMessage).not.toHaveBeenCalled();
-    expect(w.openWindow).not.toHaveBeenCalled();
-  });
-  it("notifies only this app's controlled clients on sync", async () => {
-    const w = setup();
-    await w.run("sync", { tag: "ff-offline-sync" });
-    expect(w.appClient.postMessage).toHaveBeenCalledWith({ type: "ff-offline-sync" });
-    expect(w.otherClient.postMessage).not.toHaveBeenCalled();
     expect(w.openWindow).not.toHaveBeenCalled();
   });
 });

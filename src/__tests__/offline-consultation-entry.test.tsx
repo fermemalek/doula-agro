@@ -2,7 +2,7 @@
 import React from "react";
 import { webcrypto } from "node:crypto";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
-import { render, screen, waitFor, cleanup, act } from "@testing-library/react";
+import { render, screen, waitFor, cleanup, act, fireEvent } from "@testing-library/react";
 import { HashRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 const mock = vi.hoisted(() => ({connected:true, calls:[] as {method:string;url:string;authorization:string|null}[], uid:"fixture-user", parcel:"P1 serveur fictif", delayedAuth:null as null|Promise<Response>}));
@@ -57,8 +57,8 @@ function connection(value:boolean) {
   window.dispatchEvent(new Event(value?"online":"offline"));
 }
 function mount(){return render(<HashRouter><QueryClientProvider client={new QueryClient({defaultOptions:{queries:{retry:false}}})}><RoleProvider><App/></RoleProvider></QueryClientProvider></HashRouter>);}
-beforeEach(()=>{localStorage.clear();sessionStorage.clear();mock.calls.length=0;mock.delayedAuth=null;vi.stubGlobal("crypto",webcrypto);window.scrollTo=vi.fn();vi.stubGlobal("ResizeObserver",class{observe(){}unobserve(){}disconnect(){}});connection(true);});
-afterEach(()=>{cleanup();vi.unstubAllGlobals();connection(true);});
+beforeEach(()=>{vi.stubEnv("VITE_ENABLE_LOCAL_VAULT_POC","true");localStorage.clear();sessionStorage.clear();mock.calls.length=0;mock.delayedAuth=null;vi.stubGlobal("crypto",webcrypto);window.scrollTo=vi.fn();vi.stubGlobal("ResizeObserver",class{observe(){}unobserve(){}disconnect(){}});connection(true);});
+afterEach(()=>{cleanup();vi.unstubAllEnvs();vi.unstubAllGlobals();connection(true);});
 
 describe("Real App with token-pinned SDK reads over mocked HTTP",()=>{
   it("delayed rejection of an old token in ephemeral verifier cannot remove new primary session", async()=>{
@@ -77,40 +77,29 @@ describe("Real App with token-pinned SDK reads over mocked HTTP",()=>{
     expect(localStorage.getItem(authKey)).toBe(preserved);
     mock.delayedAuth=null;
   });
-  it("warm server copy, disconnect/restart, refuse identity switch and expired copy; no write",async()=>{
-    const exp=Math.floor(Date.now()/1000)+3600;
-    seed(mock.uid,exp);
+  it("explicit server enrollment then expired SDK session and 8h offline reload; unlock, identity separation, reconnect",async()=>{
+    const now=Date.now(),exp=Math.floor(now/1000)+3600,pass='synthetic passphrase for test';
+    seed(mock.uid,exp);localStorage.setItem('doula-active-role','executant');localStorage.setItem('doula-last-uid',mock.uid);
     location.hash="#/login";
-    let app=mount();
-    await waitFor(()=>expect(localStorage.getItem(OFFLINE_COPY_KEY)).toContain(mock.parcel));
-    expect(mock.calls.some(c=>c.url.includes("/auth/v1/user"))).toBe(true);
-    expect(mock.calls.some(c=>c.url.includes("/rest/v1/user_roles")&&c.url.includes("user_id=eq.fixture-user"))).toBe(true);
-    expect(mock.calls.some(c=>c.url.includes("/rest/v1/parcels")&&c.url.includes("farm_id=eq."))).toBe(true);
+    let app=mount();const enroll=await screen.findByRole('button',{name:'Préparer une copie chiffrée hors connexion'});
+    expect(localStorage.getItem(OFFLINE_COPY_KEY)).toBeNull();fireEvent.click(enroll);
+    fireEvent.change(screen.getByLabelText('Phrase secrète locale',{exact:true}),{target:{value:pass}});
+    fireEvent.change(screen.getByLabelText('Confirmer la phrase secrète locale'),{target:{value:pass}});
+    fireEvent.click(screen.getByRole('button',{name:'Activer la copie locale chiffrée'}));
+    await screen.findByText(/Copie chiffrée préparée/);const ciphertext=localStorage.getItem(OFFLINE_COPY_KEY)!;
+    expect(ciphertext).not.toContain(mock.parcel);expect(ciphertext).not.toContain(pass);
     const expectedBearer="Bearer "+JSON.parse(localStorage.getItem(authKey)!).access_token;
-    expect(mock.calls.some(c=>c.url.endsWith("/auth/v1/user")&&c.authorization===expectedBearer)).toBe(true);
-    expect(mock.calls.some(c=>c.url.includes("/rest/v1/user_roles")&&c.url.includes("user_id=eq.fixture-user")&&c.authorization===expectedBearer)).toBe(true);
-    expect(mock.calls.some(c=>c.url.includes("/rest/v1/parcels")&&c.url.includes("farm_id=eq.")&&c.authorization===expectedBearer)).toBe(true);
-    app.unmount();
-    act(()=>connection(false));
-    location.hash="#/parcelle/pommier1";
-    app=mount();
-    await screen.findByRole("heading",{name:"Doula Agro — hors connexion"});
-    await screen.findByText(mock.parcel);
-    expect(screen.queryByRole("region",{name:"Phases phénologiques"})).toBeNull();
-    const clock=vi.spyOn(Date,"now").mockReturnValue(exp*1000);
-    act(()=>window.dispatchEvent(new Event("focus")));
-    await screen.findByText(/Aucune copie locale autorisée/);
+    expect(mock.calls.some(c=>c.url.endsWith('/auth/v1/user')&&c.authorization===expectedBearer)).toBe(true);
+    expect(mock.calls.some(c=>c.url.includes('/rest/v1/user_roles')&&c.url.includes('user_id=eq.fixture-user')&&c.authorization===expectedBearer)).toBe(true);
+    expect(mock.calls.some(c=>c.url.includes('/rest/v1/parcels')&&c.url.includes('farm_id=eq.')&&c.authorization===expectedBearer)).toBe(true);
+    app.unmount();act(()=>connection(false));localStorage.removeItem(authKey);const clock=vi.spyOn(Date,'now').mockReturnValue(now+8*3600000);
+    location.hash="#/parcelle/pommier1";app=mount();await screen.findByRole('heading',{name:'Doula Agro — hors connexion'});
     expect(screen.queryByText(mock.parcel)).toBeNull();
-    clock.mockRestore();
-    act(()=>window.dispatchEvent(new Event("focus")));
-    await screen.findByText(/Aucune copie locale autorisée/);
-    expect(screen.queryByText(mock.parcel)).toBeNull();
-    seed("fixture-other-user",exp);
-    act(()=>window.dispatchEvent(new StorageEvent("storage",{key:authKey})));
-    await screen.findByText(/Aucune copie locale autorisée/);
-    expect(screen.queryByText(mock.parcel)).toBeNull();
-    // Refresh may be attempted by the existing AuthProvider; no business DML/RPC is allowed.
-    expect(mock.calls.filter(c=>["POST","PATCH","PUT","DELETE"].includes(c.method)&&!c.url.includes("/auth/v1/token?grant_type=refresh_token"))).toEqual([]);
-    app.unmount();
+    fireEvent.change(screen.getByLabelText('Phrase secrète locale'),{target:{value:'wrong synthetic secret'}});fireEvent.click(screen.getByRole('button',{name:'Déverrouiller la copie locale'}));await screen.findByText(/Phrase secrète incorrecte/);
+    fireEvent.change(screen.getByLabelText('Phrase secrète locale'),{target:{value:pass}});fireEvent.click(screen.getByRole('button',{name:'Déverrouiller la copie locale'}));await screen.findByText(mock.parcel);
+    expect(screen.queryByRole('region',{name:'Phases phénologiques'})).toBeNull();expect(screen.queryByRole('link',{name:'Parcelles'})).toBeNull();
+    act(()=>{connection(true);connection(false);});await waitFor(()=>expect(localStorage.getItem(OFFLINE_COPY_KEY)).toBeNull());act(()=>connection(true));await screen.findByText(/Copie verrouillée dès le retour du réseau/);expect(screen.queryByText(mock.parcel)).toBeNull();
+    await waitFor(()=>expect(localStorage.getItem(OFFLINE_COPY_KEY)).toBeNull());act(()=>connection(false));await screen.findByText(/Aucune copie locale autorisée/);expect(screen.queryByText(mock.parcel)).toBeNull();
+    expect(mock.calls.filter(c=>['POST','PATCH','PUT','DELETE'].includes(c.method)&&!c.url.includes('/auth/v1/token?grant_type=refresh_token'))).toEqual([]);clock.mockRestore();app.unmount();
   });
 });

@@ -79,6 +79,7 @@ describe("Phases phénologiques sur fiche réelle (I/O fictive)", () => {
 
 describe("Offline fallback real App route (no synthetic authorization)", () => {
   it("direct parcel navigation while offline never mounts operational route", async () => {
+    vi.stubEnv("VITE_ENABLE_LOCAL_VAULT_POC","true");
     Object.defineProperty(navigator, "onLine", { configurable:true, value:false });
     try {
       location.hash = "#/parcelle/pommier1";
@@ -88,14 +89,15 @@ describe("Offline fallback real App route (no synthetic authorization)", () => {
       expect(screen.queryByRole("region",{name:"Phases phénologiques"})).toBeNull();
       expect(screen.queryByRole("button",{name:"Administrateur Test (Fictif — FR)"})).toBeNull();
       expect(fake.writes).toEqual([]);
-    } finally { Object.defineProperty(navigator,"onLine",{configurable:true,value:true}); }
+    } finally { vi.unstubAllEnvs(); Object.defineProperty(navigator,"onLine",{configurable:true,value:true}); }
   });
   it("manual read-only route available when navigator reports online", async () => {
+    vi.stubEnv("VITE_ENABLE_LOCAL_VAULT_POC","true");
     mount();
-    await screen.findByRole("button",{name:"Administrateur Test (Fictif — FR)"});
-    fireEvent.click(screen.getByRole("link",{name:"Consultation hors connexion"}));
+    fireEvent.click(await screen.findByRole("button",{name:"Consultation hors connexion"}));
     await screen.findByRole("heading",{name:"Doula Agro — hors connexion"});
     await screen.findByText(/Aucune copie locale autorisée/);
     expect(fake.writes).toEqual([]);
+    vi.unstubAllEnvs();
   });
 });

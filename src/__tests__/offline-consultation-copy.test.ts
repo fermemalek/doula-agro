@@ -1,103 +1,25 @@
-import { beforeEach, describe, expect, it } from "vitest";
-import { captureConsultationCopy, clearConsultationCopy, clearCopyForDifferentUser, readConsultationCopy, OFFLINE_COPY_KEY, OFFLINE_FARM_ID, type LocalIdentity } from "@/lib/offline/consultation-copy";
-
-const authKey = "sb-fake-auth-token";
-const now = () => 10000;
-const valid = { uid:"account-a", token:"synthetic-token-a", expiresAt:60000 };
-const parcel = { id:"p1", farm_id:OFFLINE_FARM_ID, name:"P1", type:"olive", status:"active", rows_count:10, trees_per_row:12 };
-const verified = { uid:valid.uid, roles:["executant"], parcels:[parcel] };
-let data: Map<string,string>;
-const storage = {
-  getItem: (k:string) => data.get(k) ?? null,
-  setItem: (k:string,v:string) => { data.set(k,v); },
-  removeItem: (k:string) => { data.delete(k); },
-};
-const useIdentity = (i:LocalIdentity = valid) => storage.setItem(authKey, JSON.stringify({user:{id:i.uid}, access_token:i.token, expires_at:i.expiresAt/1000}));
-const capture = (r=verified) => captureConsultationCopy(authKey, valid, async () => r, storage, now);
-const read = (t=now) => readConsultationCopy(authKey, storage, t);
-
-beforeEach(() => { data = new Map(); clearConsultationCopy(storage); useIdentity(); });
-describe("offline consultation, no fabricated authorization", () => {
-  it("only stores server-confirmed projected rows; no bearer or legacy cache", async () => {
-    storage.setItem("doula-parcels", JSON.stringify([{name:"private legacy"}]));
-    await capture();
-    expect(await read()).toMatchObject({uid:valid.uid, roles:["executant"], parcels:[parcel], savedAt:10000,validUntil:60000});
-    expect(storage.getItem(OFFLINE_COPY_KEY)).not.toContain(valid.token);
-    expect(storage.getItem(OFFLINE_COPY_KEY)).not.toContain("private legacy");
-  });
-  it("refuses an unknown account and refuses same owner different token", async () => {
-    await capture();
-    useIdentity({...valid, uid:"account-b"});
-    expect(await read()).toBeNull();
-    expect(storage.getItem(OFFLINE_COPY_KEY)).toBeNull();
-    useIdentity();
-    await capture();
-    useIdentity({...valid, token:"changed-token"});
-    expect(await read()).toBeNull();
-  });
-  it("refuses absent or malformed SDK identity", async () => {
-    await capture();
-    storage.removeItem(authKey);
-    expect(await read()).toBeNull();
-    storage.setItem(authKey, "{");
-    expect(await read()).toBeNull();
-  });
-  it("refuses expiry, including exact instant, and clock backwards", async () => {
-    await capture();
-    expect(await read(() => 9999)).toBeNull();
-    expect(await read(() => 60000)).toBeNull();
-    expect(await read()).toBeNull();
-  });
-  it("refuses owner mismatch, no DB roles, unknown role, another farm, duplicate records", async () => {
-    for (const bad of [{...verified, uid:"account-b"}, {...verified,roles:[]},
-      {...verified,roles:["superadmin"]}, {...verified,parcels:[{...parcel,farm_id:"farm-b"}]},
-      {...verified,parcels:[parcel,parcel]}]) {
-      await capture();
-      await capture(bad);
-      expect(await read()).toBeNull();
-    }
-  });
-  it("clears on explicit logout and user switch", async () => {
-    await capture();
-    clearCopyForDifferentUser(valid.uid,storage);
-    expect(await read()).not.toBeNull();
-    clearCopyForDifferentUser("account-b",storage);
-    expect(await read()).toBeNull();
-    await capture();
-    clearConsultationCopy(storage);
-    expect(await read()).toBeNull();
-  });
-  it("rejects in-flight capture after logout or account replacement", async () => {
-    let resolve!: (value:typeof verified) => void;
-    const result = new Promise<typeof verified>(r=> {resolve=r;});
-    const pending = captureConsultationCopy(authKey,valid,()=>result,storage,now);
-    clearConsultationCopy(storage);
-    resolve(verified);
-    await pending;
-    expect(await read()).toBeNull();
-    const pending2 = captureConsultationCopy(authKey,valid,async () => {
-      useIdentity({...valid,uid:"account-b"});
-      return verified;
-    },storage,now);
-    await pending2;
-    expect(storage.getItem(OFFLINE_COPY_KEY)).toBeNull();
-  });
-  it("network failure does not create a snapshot or overwrite valid matching copy", async () => {
-    const failure = () => captureConsultationCopy(authKey,valid,async () => {throw new Error("network");},storage,now);
-    await failure();
-    expect(await read()).toBeNull();
-    await capture();
-    await failure();
-    expect(await read()).not.toBeNull();
-  });
-  it("refuses a corrupted snapshot", async () => {
-    await capture();
-    const copy = JSON.parse(storage.getItem(OFFLINE_COPY_KEY)!);
-    storage.setItem(OFFLINE_COPY_KEY,JSON.stringify({...copy, digest:"bad"}));
-    expect(await read()).toBeNull();
-  });
-  it("fails closed on unavailable storage", async () => {
-    const denied = { ...storage, getItem: () => { throw new Error("denied"); } };
-    expect(await readConsultationCopy(authKey,denied,now)).toBeNull();
-  });
+import {beforeEach, describe, expect, it} from 'vitest';
+import {captureConsultationCopy, clearConsultationCopy, clearCopyForDifferentUser, unlockConsultationCopy, readConsultationCopy, lockConsultationCopy, removeLegacyPlaintextCopy, OFFLINE_COPY_KEY, REVOCATION_KEY, LEGACY_CONSULTATION_KEY, OFFLINE_FARM_ID, type LocalIdentity} from '@/lib/offline/consultation-copy';
+const authKey='sb-fake-auth-token';const origin=1_800_000_000_000;const pass='synthetic only test phrase';const id:LocalIdentity={uid:'account-a',role:'executant',token:'test-bearer-token',expiresAt:origin+3_600_000};const row={id:'p1',farm_id:OFFLINE_FARM_ID,name:'fixture confidential parcel',type:'olivier',status:'active',rows_count:10,trees_per_row:20};
+const verified={uid:id.uid,roles:[id.role],parcels:[row]};let data:Map<string,string>;const storage={getItem:(k:string)=>data.get(k)??null,setItem:(k:string,v:string)=>{data.set(k,v);},removeItem:(k:string)=>{data.delete(k);}};
+const seed=(who=id)=>{storage.setItem(authKey,JSON.stringify({user:{id:who.uid},access_token:who.token,expires_at:who.expiresAt/1000}));storage.setItem('doula-active-role',who.role);};
+const capture=(result=verified)=>captureConsultationCopy(authKey,id,pass,async()=>result,storage,()=>origin);
+const unlock=(time=origin,p=pass,online=false)=>unlockConsultationCopy(authKey,!online,p,storage,()=>time);
+const read=(time=origin,online=false)=>readConsultationCopy(authKey,!online,storage,()=>time);
+beforeEach(()=>{data=new Map();clearConsultationCopy(storage);seed();});
+describe('explicit encrypted offline enrollment',()=>{
+ it('captures only verified projection, not legacy row cache or tokens; no automatic unlock',async()=>{storage.setItem('legacy-business','keep');storage.setItem(LEGACY_CONSULTATION_KEY,'old plaintext');expect(await capture()).toBe(true);const raw=data.get(OFFLINE_COPY_KEY)!;expect(raw).not.toContain(row.name);expect(raw).not.toContain(id.uid);expect(raw).not.toContain(id.role);expect(raw).not.toContain(OFFLINE_FARM_ID);expect(raw).not.toContain(id.token);expect(raw).not.toContain(pass);expect(data.has(LEGACY_CONSULTATION_KEY)).toBe(false);expect(data.get('legacy-business')).toBe('keep');expect(read()).toBeNull();expect(await unlock()).toBe(true);expect(read()?.rows[0]?.name).toBe(row.name);});
+ it('after real SDK expiry/removal and simulated restart 8h later needs passphrase',async()=>{await capture();storage.removeItem(authKey);lockConsultationCopy();const time=origin+8*3600000;expect(read(time)).toBeNull();expect(await unlock(time,'incorrect separate phrase')).toBe(false);expect(await unlock(time)).toBe(true);expect(read(time)?.rows[0]?.name).toBe(row.name);});
+ it('different account or role purges enrollment and never sees previous data',async()=>{await capture();seed({...id,uid:'account-b'});expect(await unlock()).toBe(false);expect(data.has(OFFLINE_COPY_KEY)).toBe(false);seed();await capture();storage.setItem('doula-active-role','admin');expect(await unlock()).toBe(false);expect(data.has(OFFLINE_COPY_KEY)).toBe(false);});
+ it('unknown DB role, mismatched server UID, other farm and duplicate rows denied',async()=>{for(const bad of [{...verified,uid:'other'},{...verified,roles:[]},{...verified,roles:['admin']},{...verified,parcels:[{...row,farm_id:'other'}]},{...verified,parcels:[row,row]}] as any[]){clearConsultationCopy(storage);expect(await capture(bad)).toBe(false);expect(data.has(OFFLINE_COPY_KEY)).toBe(false);}});
+ it('explicit lock, logout, account switch and online return close view',async()=>{await capture();await unlock();expect(read(origin,true)).toBeNull();expect(read()).toBeNull();expect(await unlock(origin,pass,true)).toBe(false);expect(await unlockConsultationCopy('sb-other-auth-token',true,pass,storage,()=>origin)).toBe(false);await unlock();lockConsultationCopy();expect(read()).toBeNull();await clearCopyForDifferentUser('other',storage);expect(data.has(OFFLINE_COPY_KEY)).toBe(false);await capture();expect(clearConsultationCopy(storage)).toBe(true);expect(data.has(OFFLINE_COPY_KEY)).toBe(false);});
+ it('expiry at 24h burns ciphertext; reset clock cannot unlock',async()=>{await capture();await unlock();expect(read(origin+86400000)).toBeNull();expect(data.has(OFFLINE_COPY_KEY)).toBe(false);expect(await unlock()).toBe(false);});
+ it('wrong passphrase/modified encrypted bytes do not unlock',async()=>{await capture();expect(await unlock(origin,'different secret phrase')).toBe(false);const rec=JSON.parse(data.get(OFFLINE_COPY_KEY)!);const env=JSON.parse(rec.envelope);env.ciphertext=env.ciphertext.slice(0,-1)+(env.ciphertext.endsWith('A')?'B':'A');rec.envelope=JSON.stringify(env);storage.setItem(OFFLINE_COPY_KEY,JSON.stringify(rec));expect(await unlock()).toBe(false);});
+ it('late server verification after explicit logout cannot write a new enrollment',async()=>{let resolve!:(v:typeof verified)=>void;const pending=captureConsultationCopy(authKey,id,pass,()=>new Promise(r=>{resolve=r;}),storage,()=>origin);clearConsultationCopy(storage);resolve(verified);expect(await pending).toBe(false);expect(data.has(OFFLINE_COPY_KEY)).toBe(false);});
+ it('missing/expired SDK session cannot enroll and legacy cleanup is scoped',async()=>{storage.removeItem(authKey);expect(await capture()).toBe(false);seed({...id,expiresAt:origin});expect(await capture()).toBe(false);storage.setItem('journal','keep');storage.setItem(LEGACY_CONSULTATION_KEY,'old copy');removeLegacyPlaintextCopy(storage);expect(storage.getItem('journal')).toBe('keep');});
 });
+
+it('storage access denied is a closed failure',async()=>{const denied={...storage,getItem:()=>{throw Error('denied');},removeItem:()=>{throw Error('denied');}};expect(await unlockConsultationCopy(authKey,true,pass,denied,()=>origin)).toBe(false);expect(readConsultationCopy(authKey,true,denied,()=>origin)).toBeNull();expect(clearConsultationCopy(denied)).toBe(false);});
+
+it('selector rejects ciphertext swap with same audience/phrase and namespace; failed erase blocks old envelope',async()=>{await capture();const first=JSON.parse(data.get(OFFLINE_COPY_KEY)!);await capture();const second=JSON.parse(data.get(OFFLINE_COPY_KEY)!);second.envelope=first.envelope;storage.setItem(OFFLINE_COPY_KEY,JSON.stringify(second));expect(await unlock()).toBe(false);await capture();const denied={...storage,removeItem:(k:string)=>{if(k===OFFLINE_COPY_KEY)throw Error('denied');storage.removeItem(k);}};expect(clearConsultationCopy(denied)).toBe(false);expect(data.has(OFFLINE_COPY_KEY)).toBe(true);expect(data.get(REVOCATION_KEY)).toBe('revoked');expect(await unlock()).toBe(false);expect(await capture()).toBe(true);expect(await unlock()).toBe(true);});
+it('rejects a valid selector for namespace B combined with the valid envelope of namespace A, even same account and phrase',async()=>{await capture();const a=JSON.parse(data.get(OFFLINE_COPY_KEY)!);const keyB='sb-namespace-b-auth-token';storage.setItem(keyB,storage.getItem(authKey)!);expect(await captureConsultationCopy(keyB,id,pass,async()=>verified,storage,()=>origin)).toBe(true);const b=JSON.parse(data.get(OFFLINE_COPY_KEY)!);expect(await unlockConsultationCopy(keyB,true,pass,storage,()=>origin)).toBe(true);lockConsultationCopy();storage.setItem(OFFLINE_COPY_KEY,JSON.stringify({...b,envelope:a.envelope}));expect(await unlockConsultationCopy(keyB,true,pass,storage,()=>origin)).toBe(false);expect(readConsultationCopy(keyB,true,storage,()=>origin)).toBeNull();});
