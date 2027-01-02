@@ -44,4 +44,12 @@ jobs:
         run: npx vite build
 
       - name: Run Playwright E2E (Mobile 360×800, FR/AR RTL & User Flows)
-        run: npx playwright test --reporter=list
+        run: npx playwright test --grep-invert "explicit encrypted enrollment|PWA static shell reopens" --reporter=list
+      - name: Compile explicitly confined TEST vault (fictitious only)
+        env:
+          VITE_ENABLE_LOCAL_VAULT_POC: "true"
+          VITE_SUPABASE_URL: "https://ag-webfix.invalid"
+          VITE_SUPABASE_PUBLISHABLE_KEY: "sb_publishable_fictitious"
+        run: npx vite build
+      - name: Execute isolated encrypted vault and static shell browser proofs
+        run: npx playwright test tests/e2e/offline-consultation.spec.ts tests/e2e/offline-web-shell.spec.ts --reporter=list

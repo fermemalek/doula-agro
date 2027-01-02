@@ -41,15 +41,6 @@ import "./styles.css";
 const queryClient = new QueryClient();
 startSyncEngine();
 
-// Listen for service-worker wake-ups (Background Sync)
-if ("serviceWorker" in navigator) {
-  navigator.serviceWorker.addEventListener("message", (e) => {
-    if ((e.data as { type?: string } | null)?.type === "ff-offline-sync") {
-      import("@/lib/offline/sync-engine").then((m) => m.scheduleSync(0));
-    }
-  });
-}
-
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <HashRouter>

@@ -1,5 +1,10 @@
-import { useEffect } from "react";
-import { Routes, Route, Navigate, useLocation } from "react-router-dom";
+import { useEffect, useState } from "react";
+import { isVaultTestEnabled, probeVaultFixtureReachability } from "@/lib/offline/vault-mode";
+import { currentEnrollmentMarker, clearSameEnrollment, lockConsultationCopy } from "@/lib/offline/consultation-copy";
+import { createVaultReconnectGuard } from "@/lib/offline/vault-reconnect";
+import OfflineConsultation, { OfflineEnrollment } from "@/components/offline/OfflineConsultation";
+import { useNetworkStatus } from "@/lib/offline/network";
+import { Routes, Route, Navigate, useLocation, Link } from "react-router-dom";
 import TabsLayout from "@/pages/TabsLayout";
 import Home from "@/pages/Home";
 import Parcelles from "@/pages/Parcelles";
@@ -32,7 +37,7 @@ function ScrollToTop() {
   return null;
 }
 
-export default function App() {
+function OrdinaryApp() {
   return (
     <>
       <ScrollToTop />
@@ -65,3 +70,19 @@ export default function App() {
     </>
   );
 }
+
+/** Explicit synthetic fixture mode never mounts real business routes. */
+function VaultTestApp(){
+ const online=useNetworkStatus()==='online';const [offlineView,setOfflineView]=useState(!online);
+ useEffect(()=>{
+  const guard=createVaultReconnectGuard({lock:lockConsultationCopy,marker:currentEnrollmentMarker,purge:clearSameEnrollment,probe:probeVaultFixtureReachability});
+  const onlineSignal=()=>{void guard.possibleOnline();};const offlineSignal=()=>guard.offline();
+  window.addEventListener('online',onlineSignal);window.addEventListener('offline',offlineSignal);window.addEventListener('pagehide',offlineSignal);
+  if(navigator.onLine)onlineSignal();else offlineSignal();
+  return()=>{window.removeEventListener('online',onlineSignal);window.removeEventListener('offline',offlineSignal);window.removeEventListener('pagehide',offlineSignal);guard.dispose();};
+ },[]);
+ useEffect(()=>{if(!online)setOfflineView(true);},[online]);
+ if(!online||offlineView)return <OfflineConsultation onReturn={()=>setOfflineView(false)} />;
+ return <main lang="fr" dir="ltr" className="p-5"><h1>Doula Agro</h1><p>Mode TEST coffre, données fictives uniquement. Aucun écran métier ni opération en attente envoyée.</p><button type="button" onClick={()=>setOfflineView(true)}>Consultation hors connexion</button><OfflineEnrollment /></main>;
+}
+export default function App(){return isVaultTestEnabled()?<VaultTestApp/>:<OrdinaryApp/>;}
