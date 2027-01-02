@@ -88,19 +88,162 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules >/dev/null
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-      - name: Require approved local SDK API34 image (no license auto-accept)
+      - name: Provision exact stable SDK packages without accepting licenses
+        shell: bash
         run: |
           set -euo pipefail
-          test -x "$ANDROID_HOME/emulator/emulator"
-          test -x "$ANDROID_HOME/platform-tools/adb"
-          test -x "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager"
-          test -r /dev/kvm && test -w /dev/kvm
-          # Exact image only. The CLI may install this package solely if its existing
-          # licenses permit it; never pipe yes, never accept a new license.
-          if [ ! -f "$ANDROID_HOME/system-images/android-34/google_apis/x86_64/system.img" ]; then
-            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install 'system-images;android-34;google_apis;x86_64' </dev/null >/dev/null 2>&1
+          umask 077
+          export LC_ALL=C
+          exec 2>/dev/null
+          fail() { printf '%s=false\n' "$1"; exit 1; }
+          sdk=/usr/local/lib/android/sdk
+          test "${ANDROID_HOME-}" = "$sdk" && test "${ANDROID_SDK_ROOT-}" = "$sdk" &&
+            test "$(realpath -- "$sdk")" = "$sdk" || fail SDK_CANONICAL_ROOT
+          echo 'SDK_CANONICAL_ROOT=true'
+          test -r /dev/kvm && test -w /dev/kvm || fail SDK_KVM_READY
+          echo 'SDK_KVM_READY=true'
+          manager="$sdk/cmdline-tools/latest/bin/sdkmanager"
+          test -x "$manager" && test -x "$sdk/platform-tools/adb" &&
+            test -x "$sdk/cmdline-tools/latest/bin/avdmanager" || fail SDK_REQUIRED_TOOLS
+          echo 'SDK_REQUIRED_TOOLS=true'
+          licenses="$sdk/licenses"
+          marker="$licenses/android-sdk-license"
+          test -d "$licenses" && test ! -L "$licenses" &&
+            test -f "$marker" && test ! -L "$marker" && test -r "$marker" && test -s "$marker" ||
+            fail SDK_EXISTING_LICENSE_MARKER
+          echo 'SDK_EXISTING_LICENSE_MARKER=true'
+          uid="$(id -u)"
+          gid="$(id -g)"
+          test "$uid" -ne 0 && test -x "$JAVA_HOME/bin/java" || fail SDK_UNPRIVILEGED_TOOLS
+          for cmd in /usr/bin/unshare /usr/bin/setpriv /usr/bin/mount /usr/bin/findmnt /usr/bin/setsid /usr/bin/timeout /usr/bin/python3; do
+            test -x "$cmd" || fail SDK_ISOLATION_TOOLS
+          done
+          work="$(mktemp -d "$RUNNER_TEMP/doulaagro-sdk.XXXXXXXX")"
+          trap 'rm -rf -- "$work"' EXIT
+          mkdir "$work/home" "$work/home/.android"
+          host_mount="$(readlink /proc/self/ns/mnt)"
+          # Snapshot only regular, flat licence files. Never emit hashes or paths.
+          license_digest() {
+            local unexpected
+            unexpected="$(find "$licenses" -mindepth 1 -maxdepth 1 ! -type f -print -quit)" || return 1
+            test -z "$unexpected" || return 1
+            (cd "$licenses" && find . -maxdepth 1 -type f -print0 | sort -z | xargs -0 -r sha256sum) | sha256sum | cut -d' ' -f1
+          }
+          # Detect changes to any other locally registered SDK package. The manager
+          # can resolve dependencies; no extra package is allowed into native stage.
+          other_package_digest() {
+            test -f "$sdk/platform-tools/package.xml" || return 1
+            # Scan standard installed package roots (depth <=5); prune hidden
+            # SDK cache/staging and temp folders. Any changed registered metadata
+            # outside the exact requests causes HOLD even if incidental.
+            find "$sdk" -maxdepth 5 \
+              \( -type d \( -name '.*' -o -path "$sdk/temp" \) -prune \) -o \
+              \( -type f -name package.xml ! -path "$sdk/emulator/package.xml" \
+              ! -path "$sdk/system-images/android-34/google_apis/x86_64/package.xml" -print0 \) |
+              sort -z | xargs -0 -r sha256sum | sha256sum | cut -d' ' -f1
+          }
+          original_other="$(other_package_digest)" || fail SDK_OTHER_PACKAGE_SNAPSHOT
+          original="$(license_digest)" || fail SDK_LICENSE_SNAPSHOT
+          test -n "$original" && test -n "$original_other" || fail SDK_LICENSE_SNAPSHOT
+          verify_snapshots() {
+            local current current_other
+            current="$(license_digest)" || fail SDK_LICENSE_FILES_UNCHANGED
+            test "$original" = "$current" || fail SDK_LICENSE_FILES_UNCHANGED
+            current_other="$(other_package_digest)" || fail SDK_OTHER_PACKAGES_UNCHANGED
+            test "$original_other" = "$current_other" || fail SDK_OTHER_PACKAGES_UNCHANGED
+          }
+          install_exact() {
+            local pkg="$1" flag="$2"
+            case "$pkg" in emulator|'system-images;android-34;google_apis;x86_64') ;; *) fail SDK_PACKAGE_SCOPE ;; esac
+            printf '%s_ATTEMPTED=true\n' "$flag"
+            # Private mount namespace only; no network namespace here (SDK download).
+            # The existing licence directory is physically readonly in this namespace.
+            # No controlling terminal, no licence command or consent input.
+            if /usr/bin/timeout --kill-after=5s 330s sudo -n /usr/bin/unshare --mount --propagation private --fork --kill-child=SIGKILL -- /usr/bin/bash -c '
+              set -euo pipefail
+              sdk="$1"; licenses="$sdk/licenses"
+              test "$(readlink /proc/self/ns/mnt)" != "$2"
+              /usr/bin/mount --bind "$licenses" "$licenses"
+              /usr/bin/mount -o remount,bind,ro "$licenses"
+              test "$(/usr/bin/findmnt -nro TARGET --mountpoint "$licenses")" = "$licenses"
+              test "$(/usr/bin/findmnt -nro PROPAGATION --mountpoint "$licenses")" = private
+              case ",$(/usr/bin/findmnt -nro VFS-OPTIONS --mountpoint "$licenses")," in *,ro,*) ;; *) exit 1 ;; esac
+              test "$(/usr/bin/findmnt -R -nro TARGET --mountpoint "$licenses")" = "$licenses"
+              exec /usr/bin/setpriv --reuid "$3" --regid "$4" --init-groups --no-new-privs \
+                --inh-caps=-all --ambient-caps=-all --bounding-set=-all \
+                /usr/bin/env -i HOME="$5" ANDROID_USER_HOME="$5/.android" ANDROID_HOME="$sdk" ANDROID_SDK_ROOT="$sdk" \
+                  JAVA_HOME="$6" PATH="$6/bin:/usr/bin:/bin" LC_ALL=C LANG=C /usr/bin/bash -c '\'' 
+                    set -euo pipefail
+                    cd "$HOME"
+                    test "$(id -u)" = "$1" && test "$(id -g)" = "$2" && test "$(id -u)" -ne 0
+                    grep -Eq "^NoNewPrivs:[[:space:]]+1$" /proc/self/status
+                    test "$(grep -Ec "^Cap(Eff|Prm|Amb|Bnd):[[:space:]]+0+$" /proc/self/status)" = 4
+                    case ",$(/usr/bin/findmnt -nro VFS-OPTIONS --mountpoint "$ANDROID_HOME/licenses")," in *,ro,*) ;; *) exit 1 ;; esac
+                    case "$3" in emulator|system-images\;android-34\;google_apis\;x86_64) ;; *) exit 1 ;; esac
+                    exec /usr/bin/setsid --wait /usr/bin/timeout --kill-after=5s 300s \
+                      "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" --channel=0 --install "$3" </dev/null
+                  '\'' bash "$3" "$4" "$7"
+            ' bash "$sdk" "$host_mount" "$uid" "$gid" "$work/home" "$JAVA_HOME" "$pkg" \
+                </dev/null >"$work/sdk-output" 2>&1; then
+              ok=true
+            else
+              ok=false
+            fi
+            # Even if SDKmanager returns zero, any consent prompt is a refusal.
+            if grep -Eiq 'accept[[:space:]]*\?|\([yn]/[yn]\)|\[[yn]/[yn]\]|licen[cs]e.*(not accepted|not been accepted|must be accepted|not agree|review)|review.*licen[cs]e' "$work/sdk-output"; then
+              ok=false
+            fi
+            rm -f -- "$work/sdk-output"
+            verify_snapshots
+            test "$ok" = true || fail "${flag}_SUCCESS"
+            printf '%s_SUCCESS=true\n' "$flag"
+          }
+          img="$sdk/system-images/android-34/google_apis/x86_64"
+          # Only missing packages may be installed; partial/corrupt package trees
+          # are not silently overwritten. The metadata below must prove identity.
+          if test ! -e "$sdk/emulator" && test ! -L "$sdk/emulator"; then
+            install_exact emulator SDK_EMULATOR_INSTALL
+          else
+            echo 'SDK_EMULATOR_INSTALL_ATTEMPTED=false'
           fi
-          test -f "$ANDROID_HOME/system-images/android-34/google_apis/x86_64/system.img"
+          test -x "$sdk/emulator/emulator" && test -f "$sdk/emulator/package.xml" ||
+            fail SDK_EMULATOR_READY
+          echo 'SDK_EMULATOR_READY=true'
+          if test ! -e "$img" && test ! -L "$img"; then
+            install_exact 'system-images;android-34;google_apis;x86_64' SDK_IMAGE_INSTALL
+          else
+            echo 'SDK_IMAGE_INSTALL_ATTEMPTED=false'
+          fi
+          test -f "$img/system.img" && test -s "$img/system.img" &&
+            test -f "$img/package.xml" && test -f "$img/source.properties" || fail SDK_IMAGE_READY
+          # Exact SDK localPackage ids and official image properties (no launch).
+          if /usr/bin/python3 -I - "$sdk" <<'PY' >/dev/null 2>&1
+          import pathlib, sys, xml.etree.ElementTree as ET
+          sdk = pathlib.Path(sys.argv[1])
+          paths = (("emulator", "emulator"), ("system-images/android-34/google_apis/x86_64",
+                    "system-images;android-34;google_apis;x86_64"))
+          for folder, expected in paths:
+              p = sdk / folder / "package.xml"
+              assert p.is_file() and p.stat().st_size <= 1024 * 1024
+              items = [x for x in ET.parse(p).getroot().iter()
+                       if x.tag.rsplit("}", 1)[-1] == "localPackage"]
+              assert len(items) == 1 and items[0].get("path") == expected
+          p = sdk / paths[1][0] / "source.properties"
+          assert p.stat().st_size <= 1024 * 1024
+          for key, expected in (("AndroidVersion.ApiLevel", "34"),
+                                ("SystemImage.Abi", "x86_64"), ("SystemImage.TagId", "google_apis")):
+              values = [line.split("=", 1)[1].strip() for line in p.read_text().splitlines()
+                        if "=" in line and line.split("=", 1)[0].strip() == key]
+              assert values == [expected]
+          PY
+          then
+            echo 'SDK_IMAGE_READY=true'
+          else
+            fail SDK_EXACT_PACKAGE_METADATA
+          fi
+          verify_snapshots
+          echo 'SDK_LICENSE_FILES_UNCHANGED=true'
+          echo 'SDK_OTHER_PACKAGES_UNCHANGED=true'
       - name: Run exactly one TEST method in new network namespace
         run: |
           set -euo pipefail
