@@ -34,12 +34,16 @@ test("explicit encrypted enrollment, actual 8h offline reload, expiry and accoun
   await context.routeWebSocket("**/*",socket=>socket.close());
   // Non-sensitive lifecycle tracing in the fixture only. Never logs credentials or data.
   page.on('console', message=>{if(message.text().startsWith('VAULT_DIAG'))console.log(message.text());});
-  await page.addInitScript(()=>{const remove=Storage.prototype.removeItem,set=Storage.prototype.setItem;
-    Storage.prototype.removeItem=function(k){if(k==='doula-offline-encrypted-v2')console.log('VAULT_DIAG remove online='+navigator.onLine+' '+new Error().stack?.split('\n').slice(1,5).join('|'));return remove.call(this,k);};
-    Storage.prototype.setItem=function(k,v){if(k==='doula-offline-encrypted-v2-revoked')console.log('VAULT_DIAG revoke online='+navigator.onLine);return set.call(this,k,v);};
-    window.addEventListener('online',()=>console.log('VAULT_DIAG online event'));window.addEventListener('offline',()=>console.log('VAULT_DIAG offline event'));
+  await page.addInitScript(()=>{const remove=Storage.prototype.removeItem,set=Storage.prototype.setItem,get=Storage.prototype.getItem;
+    const diagKey='vault-fixture-lifecycle-diag';
+    const append=(event:string)=>{try{const entries=JSON.parse(get.call(sessionStorage,diagKey)||'[]');entries.push({event,online:navigator.onLine,at:Date.now()});set.call(sessionStorage,diagKey,JSON.stringify(entries.slice(-24)));}catch{}};
+    append('document-start');
+    Storage.prototype.removeItem=function(k){if(k==='doula-offline-encrypted-v2')append('remove '+new Error().stack?.split('\n').slice(1,5).join('|'));return remove.call(this,k);};
+    Storage.prototype.setItem=function(k,v){if(k==='doula-offline-encrypted-v2-revoked')append('revoke '+new Error().stack?.split('\n').slice(1,5).join('|'));return set.call(this,k,v);};
+    window.addEventListener('online',()=>append('online-event'));window.addEventListener('offline',()=>append('offline-event'));
+    document.addEventListener('visibilitychange',()=>append('visibility-'+document.visibilityState));window.addEventListener('pagehide',()=>append('pagehide'));window.addEventListener('pageshow',()=>append('pageshow'));
   });
-  const inspect=async(stage:string)=>{const info=await page.evaluate(k=>{const raw=localStorage.getItem(k);let selectorKeys:string[]=[];try{if(raw)selectorKeys=Object.keys(JSON.parse(raw).selector);}catch{}return {online:navigator.onLine,copyPresent:!!raw,revoked:localStorage.getItem(k+'-revoked')!==null,authPresent:localStorage.getItem('sb-ag-webfix-auth-token')!==null,selectorKeys};},copyKey);console.log('VAULT_DIAG '+stage+' '+JSON.stringify(info));return info;};
+  const inspect=async(stage:string)=>{const info=await page.evaluate(k=>{const raw=localStorage.getItem(k);let selectorKeys:string[]=[];try{if(raw)selectorKeys=Object.keys(JSON.parse(raw).selector);}catch{}return {online:navigator.onLine,copyPresent:!!raw,revoked:localStorage.getItem(k+'-revoked')!==null,authPresent:localStorage.getItem('sb-ag-webfix-auth-token')!==null,selectorKeys,trace:JSON.parse(sessionStorage.getItem("vault-fixture-lifecycle-diag")||"[]")};},copyKey);console.log('VAULT_DIAG '+stage+' '+JSON.stringify(info));return info;};
   await page.addInitScript(({authKey,uid,expiry})=>{
     if(localStorage.getItem("offline-test-initialized"))return;
     localStorage.setItem("offline-test-initialized","1");
@@ -80,11 +84,11 @@ test("explicit encrypted enrollment, actual 8h offline reload, expiry and accoun
   expect(calls.some(c=>c.url.includes('/rest/v1/parcels')&&c.url.includes('farm_id=eq.'))).toBe(true);
   await page.evaluate(async()=>{await navigator.serviceWorker.ready;});await expect.poll(()=>page.evaluate(()=>!!navigator.serviceWorker.controller)).toBe(true);
   expect((await inspect('before-cut')).copyPresent).toBe(true);await context.setOffline(true);await expect.poll(()=>page.evaluate(()=>navigator.onLine)).toBe(false);await inspect('after-cut');await page.clock.setFixedTime(new Date(now.getTime()+8*3600000));
-  await page.evaluate(k=>localStorage.removeItem(k),authKey);await inspect('after-auth-removal');await page.goto('/#/parcelle/pommier1');await page.reload();await inspect('after-reload');
+  await page.evaluate(k=>localStorage.removeItem(k),authKey);await inspect('after-auth-removal');await page.goto('/#/parcelle/pommier1');await inspect('after-hash-before-reload');await page.reload();await inspect('after-reload');
   await expect(page.getByRole('heading',{name:'Doula Agro — hors connexion'})).toBeVisible();await expect(page.getByText(fixtureName)).toHaveCount(0);
   const afterReload=await inspect('ready-to-unlock');expect(afterReload.online).toBe(false);expect(afterReload.revoked).toBe(false);expect(afterReload.copyPresent).toBe(true);await unlock('incorrect synthetic passphrase');await expect(page.getByText(/Phrase secrète incorrecte/)).toBeVisible();
   await unlock();await expect(page.getByText(fixtureName)).toBeVisible();await expect(page.getByRole('region',{name:'Phases phénologiques'})).toHaveCount(0);
-  await page.reload();await expect(page.getByText(fixtureName)).toHaveCount(0);await unlock();await expect(page.getByText(fixtureName)).toBeVisible();
+  await inspect('before-second-reload');await page.reload();await expect(page.getByText(fixtureName)).toHaveCount(0);const secondReload=await inspect('after-second-reload');expect(secondReload.online).toBe(false);expect(secondReload.revoked).toBe(false);expect(secondReload.copyPresent).toBe(true);await unlock();await expect(page.getByText(fixtureName)).toBeVisible();
   // Browser reconnect must lock, not resume an operational route or replay.
   // A true second tab changes UID while a valid vault is unlocked in the first.
   const other=await context.newPage();await other.goto('/#/login');
