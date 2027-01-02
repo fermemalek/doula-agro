@@ -27,6 +27,7 @@ import {
   type Role,
 } from "@/lib/role";
 import { getUserAvatar } from "@/lib/avatars";
+import { isLoginTransportFailure, LOGIN_NETWORK_FR, LOGIN_NETWORK_AR, loginLogoSource } from "@/lib/login-transport";
 
 const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL || "https://krmvdahejfczrziobesi.supabase.co";
 const SUPABASE_PUBLISHABLE_KEY =
@@ -74,14 +75,29 @@ function LoginPage() {
   const [magicLinkBusy, setMagicLinkBusy] = useState(false);
   const [magicLinkSent, setMagicLinkSent] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [transportFailure, setTransportFailure] = useState(false);
+  const [failedImageSources, setFailedImageSources] = useState<string[]>([]);
+
+  function clearLoginError() {
+    setErrorMsg(null);
+    setTransportFailure(false);
+  }
+
+  function showTransportFailure(error: unknown): boolean {
+    const matched = isLoginTransportFailure(error);
+    setTransportFailure(matched);
+    if (matched) setErrorMsg(LOGIN_NETWORK_FR);
+    return matched;
+  }
 
   const handleSendMagicLink = async () => {
     const trimmed = email.trim().toLowerCase();
     if (!trimmed || !trimmed.includes("@")) {
+      setTransportFailure(false);
       setErrorMsg("Saisissez votre adresse e-mail complète (ex: nom@domaine.com) pour recevoir un lien de connexion.");
       return;
     }
-    setErrorMsg(null);
+    clearLoginError();
     setMagicLinkBusy(true);
     setMagicLinkSent(false);
     try {
@@ -99,13 +115,13 @@ function LoginPage() {
         },
       });
       if (error) {
-        setErrorMsg(error.message);
+        if (!showTransportFailure(error)) setErrorMsg(error.message);
         return;
       }
       setMagicLinkSent(true);
       toast.success("Lien de connexion envoyé par e-mail. Ouvrez-le pour vous connecter sans mot de passe.");
     } catch (err: any) {
-      setErrorMsg(err?.message || "Impossible d'envoyer le lien de connexion.");
+      if (!showTransportFailure(err)) setErrorMsg(err?.message || "Impossible d'envoyer le lien de connexion.");
     } finally {
       setMagicLinkBusy(false);
     }
@@ -166,7 +182,12 @@ function LoginPage() {
       setResetModalOpen(false);
       navigate({ to: "/" });
     } catch (err: any) {
-      toast.error("Échec de la réinitialisation : " + err.message);
+      if (showTransportFailure(err)) {
+        setResetModalOpen(false);
+        toast.error(LOGIN_NETWORK_FR);
+      } else {
+        toast.error("Échec de la réinitialisation : " + err.message);
+      }
     } finally {
       setResetting(false);
     }
@@ -175,7 +196,7 @@ function LoginPage() {
   async function onSubmit(e: FormEvent) {
     e.preventDefault();
     setBusy(true);
-    setErrorMsg(null);
+    clearLoginError();
     try {
       if (typeof window !== "undefined") {
         sessionStorage.setItem("doula-session-active", "1");
@@ -242,6 +263,7 @@ function LoginPage() {
         const candidates = Array.from(new Set(rawCandidates));
 
         let lastError: any = null;
+        let firstTransportError: any = null;
         let connected = false;
         for (const candidateEmail of candidates) {
           const { error } = await supabase.auth.signInWithPassword({
@@ -253,10 +275,12 @@ function LoginPage() {
             break;
           }
           lastError = error;
+          if (!firstTransportError && isLoginTransportFailure(error)) firstTransportError = error;
         }
 
         if (!connected && lastError) {
-          throw lastError;
+          // Preserve all existing alias attempts; only classify the final failure.
+          throw firstTransportError ?? lastError;
         }
       }
 
@@ -287,15 +311,21 @@ function LoginPage() {
       if (typeof window !== "undefined") {
         sessionStorage.removeItem("doula-session-active");
       }
-      const msg = translateAuthError(err?.message);
-      setErrorMsg(msg);
-      toast.error(msg);
+      if (showTransportFailure(err)) {
+        toast.error(LOGIN_NETWORK_FR);
+      } else {
+        const msg = translateAuthError(err?.message);
+        setErrorMsg(msg);
+        toast.error(msg);
+      }
     } finally {
       setBusy(false);
     }
   }
 
   const previewAvatar = getUserAvatar(email);
+  const localLogo = `${import.meta.env.BASE_URL}logo.png`;
+  const visibleLogo = loginLogoSource(previewAvatar, localLogo, failedImageSources);
 
   return (
     <main
@@ -306,18 +336,17 @@ function LoginPage() {
       <Card className="w-full max-w-sm p-6 space-y-5">
         <header className="text-center space-y-2">
           <div className="mx-auto h-16 w-16 rounded-full bg-[#5C341E] flex items-center justify-center overflow-hidden ring-2 ring-[#5C341E]/35 shadow-xs transition-all">
-            {previewAvatar ? (
+            {visibleLogo ? (
               <img
-                src={previewAvatar}
-                alt={email || "Avatar"}
+                key={visibleLogo}
+                src={visibleLogo}
+                alt={visibleLogo === previewAvatar ? "Avatar" : "Doula Agro"}
+                onError={() => setFailedImageSources((previous) =>
+                  previous.includes(visibleLogo) ? previous : [...previous, visibleLogo])}
                 className="h-full w-full rounded-full object-cover"
               />
             ) : (
-              <img
-                src={`${import.meta.env.BASE_URL}logo.png`}
-                alt="Doula Agro"
-                className="h-full w-full rounded-full object-cover"
-              />
+              <span role="img" aria-label="Doula Agro" className="text-white font-bold text-lg">DA</span>
             )}
           </div>
           <h1 className="text-xl font-bold">Doula Agro</h1>
@@ -328,12 +357,15 @@ function LoginPage() {
 
         {errorMsg && (
           <div className="space-y-2.5">
-            <div className="flex gap-2 rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">
+            <div role="alert" className="flex gap-2 rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">
               <AlertCircle className="h-4 w-4 mt-0.5 shrink-0" />
-              <span>{errorMsg}</span>
+              <div className="space-y-2">
+                <p lang="fr">{errorMsg}</p>
+                {transportFailure && <p lang="ar" dir="rtl">{LOGIN_NETWORK_AR}</p>}
+              </div>
             </div>
 
-            <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-900 dark:text-amber-200 space-y-2">
+            {!transportFailure && <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-900 dark:text-amber-200 space-y-2">
               <p className="font-bold flex items-center gap-1.5">
                 <span>💡</span> Options de déblocage immédiat :
               </p>
@@ -355,7 +387,7 @@ function LoginPage() {
                   onClick={() => {
                     setEmail("zeinab");
                     setPassword("");
-                    setErrorMsg(null);
+                    clearLoginError();
                   }}
                   className="w-full flex items-center justify-center gap-1.5 py-1.5 px-3 rounded-lg border border-amber-600/30 bg-white/60 dark:bg-black/20 text-foreground font-semibold text-xs hover:bg-white dark:hover:bg-black/40 transition-colors cursor-pointer"
                 >
@@ -363,7 +395,7 @@ function LoginPage() {
                   <span>Remplir avec l'identifiant Zeinab</span>
                 </button>
               </div>
-            </div>
+            </div>}
           </div>
         )}
 
@@ -430,7 +462,7 @@ function LoginPage() {
           <div className="space-y-1.5">
             <div className="flex items-center justify-between">
               <Label htmlFor="password">Mot de passe</Label>
-              <button
+              {!transportFailure && <button
                 type="button"
                 onClick={() => {
                   setResetIdentifier(email.trim() || "fermemalek@gmail.com");
@@ -439,7 +471,7 @@ function LoginPage() {
                 className="text-[11px] text-primary hover:underline font-semibold"
               >
                 Mot de passe oublié ?
-              </button>
+              </button>}
             </div>
             <div className="relative">
               <Input
@@ -495,7 +527,7 @@ function LoginPage() {
             type="button"
             className="text-primary hover:underline"
             onClick={() => {
-              setErrorMsg(null);
+              clearLoginError();
               setMode(mode === "signin" ? "signup" : "signin");
             }}
           >
@@ -506,7 +538,7 @@ function LoginPage() {
       </Card>
 
       {/* DIALOG DE RÉINITIALISATION RAPIDE DE MOT DE PASSE */}
-      {!IS_ISOLATED_TEST_MODE && (
+      {!IS_ISOLATED_TEST_MODE && !transportFailure && (
       <Dialog open={resetModalOpen} onOpenChange={setResetModalOpen}>
         <DialogContent className="max-w-sm rounded-2xl p-5">
           <DialogHeader className="text-left space-y-1">
