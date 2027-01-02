@@ -53,3 +53,15 @@ jobs:
         run: npx vite build
       - name: Execute isolated encrypted vault and static shell browser proofs
         run: npx playwright test tests/e2e/offline-consultation.spec.ts tests/e2e/offline-web-shell.spec.ts --reporter=list
+
+      - name: Compile real-provider TEST contract (syntactic dummy key, no network execution)
+        env:
+          VITE_ENABLE_LOCAL_VAULT_POC: "true"
+          VITE_VAULT_REAL_TEST_CONTRACT: "true"
+          VITE_SUPABASE_URL: "https://ewdofzdydqrweqxycyre.supabase.co"
+          VITE_SUPABASE_PUBLISHABLE_KEY: "sb_publishable_000000000000fictitious"
+        run: |
+          npx vite build
+          grep -R -qF 'read_parcels_v1' dist/assets
+          echo "PASS real TEST contract compile only; this bundle will not be run or uploaded"
+          rm -rf dist

@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { useNetworkStatus } from "@/lib/offline/network";
-import { isVaultTestEnabled } from "@/lib/offline/vault-mode";
+import { isVaultTestEnabled, isVaultRealTestEnabled } from "@/lib/offline/vault-mode";
+import { readRealTestVaultSnapshot } from "@/lib/offline/vault-real-test-provider";
 import { useRole } from "@/lib/role";
 import { createOfflineCopyReader, createTemporaryAuthClient, IS_ISOLATED_TEST_MODE, offlineAuthStorageKey } from "@/integrations/supabase/client";
 import { captureConsultationCopy, readConsultationCopy, clearConsultationCopy, lockConsultationCopy, unlockConsultationCopy, hasEnrolledCopy, OFFLINE_COPY_EVENT, OFFLINE_FARM_ID, invalidateForCurrentAccount } from "@/lib/offline/consultation-copy";
@@ -16,8 +17,10 @@ export function OfflineEnrollment(){
   const secret=pass;setPass('');setRepeat('');setBusy(true);setStatus('Vérification en ligne…');
   const identity={uid:session.user.id,token:session.access_token,expiresAt:session.expires_at*1000,role};
   const ok=await captureConsultationCopy(offlineAuthStorageKey(),identity,secret,async id=>{
-   const verifier=createTemporaryAuthClient(),client=createOfflineCopyReader(id.token);if(!verifier||!client)return null;
+   const verifier=createTemporaryAuthClient();if(!verifier)return null;
    const user=await verifier.auth.getUser(id.token);if(user.error||user.data.user?.id!==id.uid)return null;
+   if(isVaultRealTestEnabled())return navigator.onLine?await readRealTestVaultSnapshot(id):null;
+   const client=createOfflineCopyReader(id.token);if(!client)return null;
    const roles=await client.from('user_roles').select('role').eq('user_id',id.uid);if(roles.error)return null;
    const parcels=await client.from('parcels').select('id,farm_id,name,type,status,rows_count,trees_per_row').eq('farm_id',OFFLINE_FARM_ID).order('position');if(parcels.error||!navigator.onLine)return null;
    return {uid:id.uid,roles:roles.data.map(r=>r.role),parcels:parcels.data};

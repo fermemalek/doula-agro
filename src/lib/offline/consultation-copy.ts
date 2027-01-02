@@ -3,11 +3,12 @@ export const LEGACY_CONSULTATION_KEY='doula-offline-consultation-v1';
 export const OFFLINE_COPY_KEY='doula-offline-encrypted-v2';
 export const REVOCATION_KEY='doula-offline-encrypted-v2-revoked';
 export const OFFLINE_COPY_EVENT='doula:offline-consultation-change';
-export const OFFLINE_FARM_ID='00000000-0000-0000-0000-000000000001';
+import { isVaultRealTestEnabled } from './vault-mode';
+export const OFFLINE_FARM_ID=isVaultRealTestEnabled()?'91000000-0000-4000-8000-000000000001':'00000000-0000-0000-0000-000000000001';
 export type LocalIdentity={uid:string;token:string;expiresAt:number;role:Audience['role']};
 export type CopyRow={id:string;farm_id:string;name:string;type:string;status:string;rows_count:number;trees_per_row:number};
 type StorageAccess=Pick<Storage,'getItem'|'setItem'|'removeItem'>;
-type Reader=(identity:LocalIdentity)=>Promise<{uid:string;roles:string[];parcels:CopyRow[]}|null>;
+type Reader=(identity:LocalIdentity)=>Promise<{uid:string;roles:string[];parcels:CopyRow[];serverCapturedAt?:number;serverValidUntil?:number}|null>;
 type Enrollment={version:3;namespace:string;selector:SelectorHeader;envelope:string};
 const vault=new VaultSession();let generation=0;let active:Audience|null=null;let activeRaw:string|null=null;let revokedInMemory=false;
 const isRole=(x:unknown):x is Audience['role']=>x==='admin'||x==='ingenieur'||x==='executant';
@@ -47,7 +48,13 @@ export async function captureConsultationCopy(authKey:string,requested:LocalIden
   if(!result||result.uid!==requested.uid||!result.roles.includes(requested.role)||!result.roles.every(isRole)||!Array.isArray(result.parcels)||result.parcels.some(p=>p.farm_id!==OFFLINE_FARM_ID)){clearConsultationCopy(storage);return false;}
   const audience={uid:requested.uid,farm:OFFLINE_FARM_ID,role:requested.role};
   const rows=result.parcels.map(({id,name,type,status,rows_count,trees_per_row})=>({id,name,type,status,rows_count,trees_per_row}));
-  const time=now();const envelope=await sealVerifiedProjection({audience,rows,validUntil:time+POLICY.maxAgeMs},passphrase,time);const selector=await sealSelector(audience,passphrase,authKey,envelope);
+  const time=now();let validUntil=time+POLICY.maxAgeMs;
+  if(isVaultRealTestEnabled()){
+   const captured=result.serverCapturedAt,until=result.serverValidUntil;
+   if(typeof captured!=='number'||typeof until!=='number'||!Number.isSafeInteger(captured)||!Number.isSafeInteger(until)||Math.abs(captured-time)>120000||until<=time||until<=captured||until-captured>POLICY.maxAgeMs)return false;
+   validUntil=Math.min(validUntil,until);
+  }
+  const envelope=await sealVerifiedProjection({audience,rows,validUntil},passphrase,time);const selector=await sealSelector(audience,passphrase,authKey,envelope);
   if(seq!==generation||!sameIdentity(storage,authKey,requested)||now()>=requested.expiresAt)return false;
   storage.setItem(OFFLINE_COPY_KEY,JSON.stringify({version:3,namespace:authKey,selector,envelope}));storage.removeItem(REVOCATION_KEY);if(storage.getItem(REVOCATION_KEY)!==null)return false;revokedInMemory=false;removeLegacyPlaintextCopy(storage);notify();return true;
  }catch{return false;}
